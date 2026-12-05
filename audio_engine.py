@@ -789,6 +789,7 @@ class Engine:
                 kind = _network_kind(sock.getsockname()[0])
             sock.settimeout(4)
             self._app_sock = sock
+            last_audio = 0.0
             while self.running:
                 header = _read_exact(sock, 5)
                 kind_byte, length = chr(header[0]), int.from_bytes(header[1:], "big")
@@ -818,6 +819,13 @@ class Engine:
                         log.info("paired with the phone")
                         self.on_settings()
                 elif kind_byte == "A":
+                    # Where a stall comes from: a gap here means the phone or
+                    # the link held the sound back, not this PC's processing.
+                    arrived = time.monotonic()
+                    if last_audio and arrived - last_audio > 0.3:
+                        log.info("link stall: no audio from the phone for %.2f s (%s)",
+                                 arrived - last_audio, kind)
+                    last_audio = arrived
                     self._push(payload)
                     if DEBUG_JITTER and random.random() < 0.15:
                         time.sleep(random.uniform(0, DEBUG_JITTER))
@@ -1108,6 +1116,7 @@ class Engine:
         block = 0
         jitter = 0.0                     # longest recent gap between microphone packets, s
         last_check = last_mic = last_loud = float("-inf")
+        gate_cause, pause_started, voice_held = "", None, 0   # pause-mode log
 
         def close(*streams):
             for stream in streams:
@@ -1246,12 +1255,12 @@ class Engine:
                 gate_app = self.gate_app
                 if self.gate and not gate_app \
                         and int(np.abs(played.astype(np.int32)).max()) > GATE_LEVEL:
-                    last_loud = now
+                    last_loud, gate_cause = now, "speakers"
                 if self.gate and gate_app and now < self._gate_app_loud_until:
-                    last_loud = now
+                    last_loud, gate_cause = now, gate_app
                 if self.gate and now < self._phone_loud_until \
                         and gate_app in ("", self.listen_app):
-                    last_loud = now        # the phone's own speaker is playing (walkie-talkie)
+                    last_loud, gate_cause = now, "phone speaker"   # walkie-talkie
 
                 # Speech-only filter: everything that is not a voice becomes
                 # silence. It is the second half of "noise suppression" and
@@ -1261,6 +1270,16 @@ class Engine:
                     passed = clean
 
                 paused = self.gate and now - last_loud < GATE_HOLD
+                # Log each pause: how long, what caused it, and whether a voice
+                # was held back meanwhile (the user tried to speak).
+                if paused and pause_started is None:
+                    pause_started, voice_held = now, 0
+                if paused and vox.is_open:
+                    voice_held += 1
+                if not paused and pause_started is not None:
+                    log.info("pause %.1f s by %s; voice held back %.1f s",
+                             now - pause_started, gate_cause, voice_held * FRAME / RATE)
+                    pause_started = None
                 out = silence if self.muted or paused else passed
                 self._diag.append((voice, played, out))
                 self._recent.append((voice, played, out))
