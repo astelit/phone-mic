@@ -36,7 +36,8 @@
     background: rgba(255, 255, 255, .05);
   }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); transition: background .2s; }
-  body.live .dot { animation: blink 1.6s ease-in-out infinite; }
+  /* Two jumps per blink instead of a smooth fade: a fade redraws every frame. */
+  body.live .dot { animation: blink 1.6s step-end infinite; }
   @keyframes blink { 50% { opacity: .35; } }
 
   #mic {
@@ -90,7 +91,7 @@
   #listenHint { display: none; font-size: 12.5px; line-height: 1.4; color: #fbbf24;
                 padding: 2px 14px; }
   #listenHint.show { display: block; }
-  #listenApp {
+  .appSelect {
     margin: 0 12px 12px 70px; padding: 7px 10px; border-radius: 10px;
     background: #1b212b; color: var(--text); border: 1px solid #2c3441;
     font: inherit; font-size: 13px; cursor: pointer; outline: none;
@@ -147,13 +148,16 @@
         <span class="switch"></span>
         <span><span id="listenTitle">Звук программы в наушники телефона</span><small id="listenNote"></small></span>
       </button>
-      <select id="listenApp" aria-label="Какую программу слушать на телефоне"></select>
+      <select id="listenApp" class="appSelect" aria-label="Какую программу слушать на телефоне"></select>
     </div>
     <div id="listenHint"></div>
-    <button id="gate" class="opt" role="switch" aria-checked="false">
-      <span class="switch"></span>
-      <span>Пауза, пока звучат колонки<small>Микрофон молчит, пока идёт звук</small></span>
-    </button>
+    <div class="listen">
+      <button id="gate" class="opt" role="switch" aria-checked="false">
+        <span class="switch"></span>
+        <span><span id="gateTitle">Пауза, пока звучат колонки</span><small id="gateNote">Микрофон молчит, пока идёт звук</small></span>
+      </button>
+      <select id="gateApp" class="appSelect" aria-label="Звук какой программы ставит микрофон на паузу"></select>
+    </div>
   </div>
 
   <button id="quit">Завершить работу</button>
@@ -201,7 +205,8 @@ function render() {
     cls = 'muted'; chip = 'Звук не передаётся'; title = 'Микрофон выключен';
     hint = 'Нажмите, чтобы говорить';
   } else if (st.gate && st.gated) {
-    cls = 'gated'; chip = 'Пауза'; title = 'Звучат колонки';
+    cls = 'gated'; chip = 'Пауза';
+    title = st.gateApp ? `Звучит «${st.gateName || st.gateApp}»` : 'Звучат колонки';
     hint = 'Микрофон включится, когда станет тихо';
   } else {
     cls = 'live'; chip = 'В эфире'; title = 'Вас слышно';
@@ -257,20 +262,34 @@ function renderListen() {
   $('listenHint').textContent = st.phoneAec === false
     ? 'В этом телефоне нет своего эхоподавления: включите «Паузу» ниже, иначе микрофон услышит динамик'
     : 'Если микрофон всё же слышит динамик телефона, включите «Паузу» ниже';
+  renderGate();
   fillApps();
 }
 
-function fillApps() {
-  const select = $('listenApp');
+// Pause mode: any sound of the speakers, or only one program (an assistant),
+// so a game's music playing all the time does not keep the mic paused.
+function renderGate() {
+  const name = st.gateName || st.gateApp;
+  $('gateTitle').textContent = name ? 'Пауза, пока звучит программа' : 'Пауза, пока звучат колонки';
+  $('gateNote').textContent = name ? `Микрофон молчит, пока звучит «${name}»`
+                                   : 'Микрофон молчит при любом звуке колонок';
+}
+
+function fillSelect(select, exe, name, first) {
   if (document.activeElement === select) return;     // do not close an open list
   const list = apps.slice();
-  if (st.listenApp && !list.some(a => a.exe === st.listenApp))
-    list.push({ exe: st.listenApp, name: (st.listenName || st.listenApp) + ' (не запущена)' });
-  const html = ['<option value="">Выберите программу…</option>']
+  if (exe && !list.some(a => a.exe === exe))
+    list.push({ exe, name: (name || exe) + ' (не запущена)' });
+  const html = [`<option value="">${first}</option>`]
     .concat(list.map(a => `<option value="${esc(a.exe)}">${esc(a.name)}${a.playing ? '  ♪' : ''}</option>`))
     .join('');
   if (select.dataset.html !== html) { select.innerHTML = html; select.dataset.html = html; }
-  select.value = st.listenApp || '';
+  select.value = exe || '';
+}
+
+function fillApps() {
+  fillSelect($('listenApp'), st.listenApp, st.listenName, 'Выберите программу…');
+  fillSelect($('gateApp'), st.gateApp, st.gateName, 'Любой звук колонок');
 }
 
 async function loadApps() {
@@ -278,6 +297,15 @@ async function loadApps() {
   fillApps();
 }
 
+$('gateApp').addEventListener('focus', loadApps);
+$('gateApp').addEventListener('change', e => {
+  const exe = e.target.value;
+  const app = apps.find(a => a.exe === exe);
+  st = { ...st, gateApp: exe, gateName: app ? app.name : '' };
+  render();
+  send('/api/gate-app', { app: exe, name: app ? app.name : '' });
+  e.target.blur();
+});
 $('listenApp').addEventListener('focus', loadApps);
 $('listenApp').addEventListener('change', e => {
   const exe = e.target.value;
@@ -345,6 +373,7 @@ async function poll() {
       await new Promise(res => setTimeout(res, 3000));
     }
     render();
+    kick();      // the state changed: let the rings settle
   }
 }
 
@@ -374,14 +403,22 @@ keepAwake();
 let levelTarget = 0, levelShown = 0;
 function connectMeter() {
   const meter = new EventSource('/api/meter');
-  meter.onmessage = e => { levelTarget = parseFloat(e.data) || 0; };
-  meter.onerror = () => { levelTarget = 0; };   // EventSource reconnects by itself
+  meter.onmessage = e => { levelTarget = parseFloat(e.data) || 0; kick(); };
+  meter.onerror = () => { levelTarget = 0; kick(); };   // EventSource reconnects by itself
+}
+// Runs only while the level moves: a loop on every frame kept the browser
+// repainting the button's large shadow non-stop, which games next to it feel.
+let animating = false, lvlText = '';
+function kick() {
+  if (!animating) { animating = true; requestAnimationFrame(animate); }
 }
 function animate() {
   const target = document.body.className === 'live' ? levelTarget : 0;
   levelShown += (target - levelShown) * (target > levelShown ? 0.45 : 0.10);
   if (levelShown < 0.005) levelShown = 0;
-  $('mic').style.setProperty('--lvl', levelShown.toFixed(3));
+  const text = levelShown.toFixed(3);
+  if (text !== lvlText) { lvlText = text; $('mic').style.setProperty('--lvl', text); }
+  if (levelShown === 0 && target < 0.005) { animating = false; return; }
   requestAnimationFrame(animate);
 }
 
@@ -389,7 +426,7 @@ render();
 poll();
 loadApps();
 connectMeter();
-animate();
+kick();
 </script>
 </body>
 </html>

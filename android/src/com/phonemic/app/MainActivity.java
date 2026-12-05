@@ -59,6 +59,9 @@ public class MainActivity extends Activity {
     private boolean permissionDenied;
     private int waitingForApps = -1;   // appsVersion when the list was asked for
     private long exitTapped;
+    private boolean forGate;           // the program list was asked for the pause, not the headphones
+    private TextView gateLabel;
+    private TextView gateChoose;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -244,7 +247,7 @@ public class MainActivity extends Activity {
         listenLabel = (TextView) listenTexts.getChildAt(0);
         choose = text(14, 0xFF93C5FD, false);
         choose.setPadding(0, dp(6), 0, dp(2));
-        choose.setOnClickListener(v -> askForApps());
+        choose.setOnClickListener(v -> askForApps(false));
         listenTexts.addView(choose);
         // Right above "pause": the advice to turn it on when the phone's own
         // speaker plays next to its microphone.
@@ -253,6 +256,14 @@ public class MainActivity extends Activity {
         options.addView(listenHint);
         gateSwitch = addOption(options, "Пауза, пока звучат колонки", "Микрофон молчит, пока идёт звук",
                 () -> requestOption("gate", gateSwitch));
+        // Which sound pauses the mic: any, or one program (an assistant), so
+        // a game's music playing all the time does not keep it paused.
+        LinearLayout gateTexts = (LinearLayout) ((TextView) gateSwitch.getTag()).getParent();
+        gateLabel = (TextView) gateTexts.getChildAt(0);
+        gateChoose = text(14, 0xFF93C5FD, false);
+        gateChoose.setPadding(0, dp(6), 0, dp(2));
+        gateChoose.setOnClickListener(v -> askForApps(true));
+        gateTexts.addView(gateChoose);
         LinearLayout.LayoutParams optionsParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         optionsParams.topMargin = dp(landscape ? 0 : 22);
@@ -457,7 +468,8 @@ public class MainActivity extends Activity {
             color = AMBER;
             off = false;
             chipText = "Пауза";
-            titleText = "Звучат колонки";
+            titleText = service.gateApp != null && !service.gateApp.isEmpty()
+                    ? "Звучит " + service.gateApp : "Звучат колонки";
             hintText = "Микрофон включится, когда станет тихо";
         } else {
             color = GREEN;
@@ -493,6 +505,13 @@ public class MainActivity extends Activity {
                       + "иначе микрофон услышит динамик");
             setVolumeControlStream(service.speakerMode ? android.media.AudioManager.STREAM_VOICE_CALL
                     : android.media.AudioManager.STREAM_MUSIC);
+            boolean gateChosen = service.gateApp != null && !service.gateApp.isEmpty();
+            gateLabel.setText(gateChosen ? "Пауза, пока звучит программа" : "Пауза, пока звучат колонки");
+            ((TextView) gateSwitch.getTag()).setText(gateChosen
+                    ? "Микрофон молчит, пока звучит " + service.gateApp
+                    : "Микрофон молчит при любом звуке колонок");
+            gateChoose.setText(gateChosen ? "Программа: " + service.gateApp + "  ·  сменить ›"
+                    : "Только одна программа ›");
             boolean chosen = service.listenApp != null && !service.listenApp.isEmpty();
             choose.setText(chosen ? "Программа: " + service.listenApp + "  ·  сменить ›"
                     : "Выбрать программу ›");
@@ -507,11 +526,12 @@ public class MainActivity extends Activity {
         address.setVisibility(address.getText().length() > 0 ? View.VISIBLE : View.GONE);
     }
 
-    private void askForApps() {
+    private void askForApps(boolean gate) {
         MicService service = MicService.instance;
         if (service == null || !service.connected) {
             return;
         }
+        forGate = gate;
         waitingForApps = service.appsVersion;
         service.requestApps();
     }
@@ -521,8 +541,26 @@ public class MainActivity extends Activity {
         org.json.JSONArray list = service.apps;
         int count = list == null ? 0 : list.length();
         android.app.AlertDialog.Builder dialog = new android.app.AlertDialog.Builder(
-                this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Что слушать в наушниках");
+                this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+        if (forGate) {
+            // The first choice: any sound of the speakers, as before.
+            String[] names = new String[count + 1];
+            String[] exes = new String[count + 1];
+            names[0] = "Любой звук колонок";
+            exes[0] = "";
+            for (int i = 0; i < count; i++) {
+                org.json.JSONObject app = list.optJSONObject(i);
+                exes[i + 1] = app == null ? "" : app.optString("exe");
+                names[i + 1] = app == null ? "?" : app.optString("name", exes[i + 1])
+                        + (app.optBoolean("playing") ? "  ♪" : "");
+            }
+            dialog.setTitle("Пауза, пока звучит")
+                    .setItems(names, (d, which) -> service.chooseGateApp(
+                            exes[which], which == 0 ? "" : names[which].replace("  ♪", "")))
+                    .setNegativeButton("Отмена", null).show();
+            return;
+        }
+        dialog.setTitle("Что слушать в наушниках");
         if (count == 0) {
             dialog.setMessage("На компьютере сейчас нет программ со звуком. "
                     + "Включите звук в нужной программе и попробуйте снова.");

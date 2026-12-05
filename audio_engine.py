@@ -554,6 +554,8 @@ class Engine:
         self.source = "mic"
         self.agc = False         # automatic gain: off, it lifts residual echo and noise
         self.gate = False        # optional: silence the mic while the speakers play
+        self.gate_app = ""       # ...only this program's sound ("" = any sound)
+        self.gate_name = ""
         self.listen = False      # send a program's sound to the phone's headphones
         self.listen_app = ""     # ...this program (exe name, lower case)
         self.listen_name = ""    # ...shown as this
@@ -578,6 +580,7 @@ class Engine:
         self.phone_can_speak = False    # ...and can play it on its own speaker
         self.phone_aec = True    # the phone has a built-in echo canceller for that
         self._phone_loud_until = 0.0    # the phone's speaker is (about to be) loud until then
+        self._gate_app_loud_until = 0.0  # the pause program is playing until then
         self._app_sock = None
         self._app_lock = threading.Lock()
         self._state_dirty = threading.Event()
@@ -852,6 +855,12 @@ class Engine:
                         self.listen_app = str(command["app"]).lower()
                         self.listen_name = str(command.get("name") or "")[:80]
                         self.on_settings()
+                    if "gateApp" in command and (not command["gateApp"]
+                                                 or valid_app(command["gateApp"])):
+                        self.gate_app = str(command["gateApp"]).lower()
+                        self.gate_name = str(command.get("gateName") or "")[:80] \
+                            if self.gate_app else ""
+                        self.on_settings()
                     if "mute" in command:
                         self.muted = bool(command["mute"])
                     options = [key for key in ("aec", "ns", "gate", "listen") if key in command]
@@ -933,6 +942,7 @@ class Engine:
         except OSError as exc:
             log.warning("could not check program volumes: %s", exc)
         capture = None
+        gate_capture = None
         try:
             while self.running:
                 want = "" if self.listen_wanted() else self.listen_app
@@ -944,10 +954,26 @@ class Engine:
                     capture = app_audio.AppCapture(
                         want, self._send_playback,
                         lambda active: self._set(listening=active))
+                # Pause for one program: listen to it without turning it down.
+                # When it already goes to the phone it is not on the speakers.
+                gate_want = self.gate_app if self.gate and self.gate_app != want else ""
+                if gate_capture and gate_capture.exe != gate_want:
+                    gate_capture.stop()
+                    gate_capture = None
+                if gate_want and not gate_capture:
+                    gate_capture = app_audio.AppCapture(gate_want, self._gate_app_sound, duck=False)
                 time.sleep(0.25)
         finally:
-            if capture:
-                capture.stop()
+            for running in (capture, gate_capture):
+                if running:
+                    running.stop()
+
+    def _gate_app_sound(self, block):
+        """A block of the pause program (float, as played): loud enough
+        keeps the microphone paused. Captured before the speakers' own delay,
+        which GATE_HOLD covers at the end."""
+        if np.abs(block).max() > GATE_LEVEL / 32768.0:
+            self._gate_app_loud_until = time.monotonic() + 0.1
 
     def send_state(self):
         """Have the phone app shown the current buttons and switches. Only
@@ -964,7 +990,8 @@ class Engine:
                 self._send_app("S", {"muted": self.muted, "aec": self.aec, "ns": self.ns,
                                      "gate": self.gate, "gated": self.gated,
                                      "listen": self.listen, "app": self.listen_name,
-                                     "listening": self.listening})
+                                     "listening": self.listening,
+                                     "gateApp": self.gate_name or self.gate_app})
             level = round(self.level, 2)
             if level != sent_level and self._app_sock:
                 sent_level = level
@@ -1214,9 +1241,16 @@ class Engine:
 
                 # Optional pause mode. It only decides whether the finished
                 # block is sent, so it cannot disturb the processing above.
-                if self.gate and int(np.abs(played.astype(np.int32)).max()) > GATE_LEVEL:
+                # With a program chosen, only its sound counts: a game's music
+                # playing all the time would otherwise keep the mic paused.
+                gate_app = self.gate_app
+                if self.gate and not gate_app \
+                        and int(np.abs(played.astype(np.int32)).max()) > GATE_LEVEL:
                     last_loud = now
-                if self.gate and now < self._phone_loud_until:
+                if self.gate and gate_app and now < self._gate_app_loud_until:
+                    last_loud = now
+                if self.gate and now < self._phone_loud_until \
+                        and gate_app in ("", self.listen_app):
                     last_loud = now        # the phone's own speaker is playing (walkie-talkie)
 
                 # Speech-only filter: everything that is not a voice becomes

@@ -329,8 +329,11 @@ class AppCapture:
     """Captures program `exe`, turns it down on the speakers and hands
     20 ms blocks of 16-bit stereo PCM to on_audio(bytes)."""
 
-    def __init__(self, exe, on_audio, on_active=lambda active: None):
+    def __init__(self, exe, on_audio, on_active=lambda active: None, duck=True):
+        """duck=False: only listen to the program (it stays on the speakers);
+        on_audio then gets the raw float32 (n, 2) blocks."""
         self.exe = exe.lower()
+        self.duck = duck
         self.on_audio = on_audio
         self.on_active = on_active    # True while the program is found and captured
         self._running = True
@@ -419,7 +422,8 @@ class AppCapture:
             _call(client, 14, [ctypes.POINTER(GUID), PVOID],
                   ctypes.byref(IID_IAudioCaptureClient), ctypes.byref(service))
             _call(client, 10, [])
-            log.info("sending %s (pid %d) to the phone", self.exe, root)
+            log.info("%s %s (pid %d)", "sending to the phone:" if self.duck
+                     else "pause follows:", self.exe, root)
             self.on_active(True)
             pending = np.zeros((0, 2), np.float32)
             leveler = Leveler()
@@ -442,8 +446,8 @@ class AppCapture:
                             log.info("%s plays from another process: following it", self.exe)
                             return
                 if now >= next_check:
-                    next_check = now + 0.2
-                    alive, turned = self._duck(root)
+                    next_check = now + (0.2 if self.duck else 1.0)
+                    alive, turned = self._duck(root) if self.duck else (root in _processes(), False)
                     if not alive:
                         log.info("%s closed", self.exe)
                         return
@@ -475,6 +479,9 @@ class AppCapture:
                     block, pending = pending[:CHUNK], pending[CHUNK:]
                     if np.abs(block).max() > 1e-7:
                         last_sound = time.monotonic()
+                    if not self.duck:
+                        self.on_audio(block)
+                        continue
                     if time.monotonic() < hold_until:
                         continue
                     self.on_audio(leveler.process(block).tobytes())

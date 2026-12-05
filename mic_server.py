@@ -112,6 +112,9 @@ class State:
             "ns": engine.ns,
             "gate": engine.gate,
             "gated": engine.gated,
+            # Pause only while this program plays ("" = any sound of the speakers).
+            "gateApp": engine.gate_app,
+            "gateName": engine.gate_name,
             "link": engine.link,
             "pairing": engine.pairing,
             "phoneName": engine.phone_name,
@@ -139,6 +142,7 @@ class State:
             json.dump({"aec": self.engine.aec, "ns": self.engine.ns, "gate": self.engine.gate,
                        "listen": self.engine.listen, "listen_app": self.engine.listen_app,
                        "listen_name": self.engine.listen_name,
+                       "gate_app": self.engine.gate_app, "gate_name": self.engine.gate_name,
                        "pc_id": self.engine.pc_id, "keys": self.engine.keys}, f)
 
 
@@ -285,6 +289,18 @@ class Handler(BaseHTTPRequestHandler):
                 engine.listen_name = str(request.get("name") or "")[:80]
             if "on" in request:
                 engine.listen = bool(request["on"])
+            state.save()
+        elif self.path == "/api/gate-app":
+            # {"app": "claude.exe", "name": "Claude"}; "" = any sound of the speakers
+            try:
+                request = json.loads(body)
+            except ValueError:
+                request = None
+            if not isinstance(request, dict) or (request.get("app") and not valid_app(request["app"])):
+                return self.send_json({"error": "bad request"}, 400)
+            engine.gate_app = (request.get("app") or "").lower()
+            engine.gate_name = str(request.get("name") or "")[:80] if engine.gate_app else ""
+            engine.send_state()
             state.save()
         elif self.path == "/api/record":
             # Saves the last minute of audio, for investigating a problem.
@@ -483,6 +499,9 @@ def main():
     if valid_app(saved.get("listen_app")):
         engine.listen_app = saved["listen_app"]
         engine.listen_name = str(saved.get("listen_name", ""))[:80]
+    if valid_app(saved.get("gate_app")):
+        engine.gate_app = saved["gate_app"]
+        engine.gate_name = str(saved.get("gate_name", ""))[:80]
     engine.pc_id = saved.get("pc_id") or secrets.token_hex(16)
     keys = saved.get("keys")
     engine.keys = dict(keys) if isinstance(keys, dict) else {}

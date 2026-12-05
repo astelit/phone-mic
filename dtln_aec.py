@@ -23,6 +23,8 @@ import tflite_numpy
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = os.path.join(HERE, "models", "dtln_aec")
 BLOCK, SHIFT = 512, 128            # DTLN block and step at 16 kHz
+QUIET = 10 ** (-66 / 20)           # speakers below this count as silent
+REST_AFTER = BLOCK // SHIFT + 40   # steps of silence before the network rests (~350 ms of echo tail)
 
 
 def _lowpass(taps=96, cutoff=0.9 / 3):
@@ -81,9 +83,14 @@ class DtlnAec:
         self.out_buf = np.zeros(BLOCK, np.float32)
         self.out16 = np.zeros(SHIFT)                  # primes the output FIFO
         self.rng = np.random.default_rng(1)
+        self.quiet_steps = 0
 
     def _step(self, mic, far):
         """One DTLN step on SHIFT new samples of each signal (16 kHz, -1..1)."""
+        # Silent speakers leave no echo to remove: the network rests and the
+        # microphone passes as it is. The network streams ~40 MB of weights
+        # per step, which crowds games and other programs out of the CPU cache.
+        self.quiet_steps = 0 if np.abs(far).max() > QUIET else self.quiet_steps + 1
         # A trace of noise (-100 dBFS, inaudible) keeps digital silence from
         # driving the network into denormal numbers, which the CPU computes
         # dozens of times slower.
@@ -91,14 +98,19 @@ class DtlnAec:
         far = far + self.rng.normal(0.0, 1e-5, SHIFT)
         self.in_mic = np.concatenate([self.in_mic[SHIFT:], mic]).astype(np.float32)
         self.in_far = np.concatenate([self.in_far[SHIFT:], far]).astype(np.float32)
-        mic_fft = np.fft.rfft(self.in_mic)
-        far_mag = np.abs(np.fft.rfft(self.in_far)).astype(np.float32).reshape(1, 1, -1)
-        mic_mag = np.abs(mic_fft).astype(np.float32).reshape(1, 1, -1)
-        mask, self.s1 = self.m1.run({0: mic_mag, 1: self.s1, 2: far_mag})
-        estimate = np.fft.irfft(mic_fft * mask.reshape(-1)).astype(np.float32).reshape(1, 1, -1)
-        block, self.s2 = self.m2.run({0: estimate, 1: self.s2, 2: self.in_far.reshape(1, 1, -1)})
-        for states in (self.s1, self.s2):          # the same for the memory of the network
-            states[np.abs(states) < 1e-20] = 0.0
+        if self.quiet_steps > REST_AFTER:
+            # Overlap-add sums each sample from BLOCK // SHIFT blocks.
+            block = self.in_mic * (SHIFT / BLOCK)
+        else:
+            mic_fft = np.fft.rfft(self.in_mic)
+            far_mag = np.abs(np.fft.rfft(self.in_far)).astype(np.float32).reshape(1, 1, -1)
+            mic_mag = np.abs(mic_fft).astype(np.float32).reshape(1, 1, -1)
+            mask, self.s1 = self.m1.run({0: mic_mag, 1: self.s1, 2: far_mag})
+            estimate = np.fft.irfft(mic_fft * mask.reshape(-1)).astype(np.float32).reshape(1, 1, -1)
+            block, self.s2 = self.m2.run({0: estimate, 1: self.s2,
+                                          2: self.in_far.reshape(1, 1, -1)})
+            for states in (self.s1, self.s2):      # the same for the memory of the network
+                states[np.abs(states) < 1e-20] = 0.0
         self.out_buf = np.concatenate([self.out_buf[SHIFT:], np.zeros(SHIFT, np.float32)])
         self.out_buf += block.reshape(-1)
         return self.out_buf[:SHIFT].copy()

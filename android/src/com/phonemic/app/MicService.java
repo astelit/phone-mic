@@ -115,6 +115,7 @@ public class MicService extends Service {
     volatile boolean listen;          // PC program's sound to the headphones (owned by the PC)
     volatile String listenApp = "";   // ...that program's name
     volatile boolean listening;       // ...and it is being sent now
+    volatile String gateApp = "";     // pause only while this program plays ("" = any sound)
     volatile String headphones;       // name of the connected headphones, or null
     volatile boolean speakerMode;     // ...none: the program plays on this phone's speaker
     volatile org.json.JSONArray apps; // programs with sound on the PC ('G'), when asked
@@ -412,6 +413,7 @@ public class MicService extends Service {
                         listen = json.optBoolean("listen", listen);
                         listenApp = json.optString("app", listenApp);
                         listening = json.optBoolean("listening", listening);
+                        gateApp = json.optString("gateApp", gateApp);
                         updateRoute();
                         changed();
                     }
@@ -796,6 +798,16 @@ public class MicService extends Service {
         listen = true;
         try {
             command(new JSONObject().put("app", exe).put("name", name).put("listen", true));
+        } catch (org.json.JSONException ignored) {
+            // plain strings
+        }
+    }
+
+    /** "Pause the microphone only while this PC program plays"; "" = any sound. */
+    void chooseGateApp(String exe, String name) {
+        gateApp = name;
+        try {
+            command(new JSONObject().put("gateApp", exe).put("gateName", name));
         } catch (org.json.JSONException ignored) {
             // plain strings
         }
