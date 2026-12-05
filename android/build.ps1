@@ -25,7 +25,7 @@ Invoke-Tool "$bt\aapt2.exe" @('compile', '--dir', "$root\res", '-o', "$out\res.z
 Invoke-Tool "$bt\aapt2.exe" @('link', '-o', "$out\base.apk", '-I', $androidJar,
     '--manifest', "$root\AndroidManifest.xml", '--java', "$out\gen",
     '--min-sdk-version', '26', '--target-sdk-version', '34',
-    '--version-code', '1', '--version-name', '1.0', "$out\res.zip")
+    '--version-code', '2', '--version-name', '1.1', "$out\res.zip")
 
 # 2. Java -> classes
 $sources = @(Get-ChildItem "$root\src", "$out\gen" -Recurse -Filter *.java | ForEach-Object { $_.FullName })
