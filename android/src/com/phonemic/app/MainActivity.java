@@ -42,6 +42,7 @@ public class MainActivity extends Activity {
 
     private TextView chip;
     private MicView mic;
+    private boolean talking;      // the mic button is held to talk over a pause
     private TextView title;
     private TextView hint;
     private TextView link;
@@ -206,6 +207,29 @@ public class MainActivity extends Activity {
 
         mic = new MicView(this);
         mic.setOnClickListener(v -> toggleMute());
+        // During a pause the button is "hold to interrupt": the microphone is
+        // open while the finger is down, whatever the program is saying.
+        mic.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            MicService service = MicService.instance;
+            if (action == android.view.MotionEvent.ACTION_DOWN && service != null
+                    && service.connected && !service.muted && service.gate && service.gated) {
+                talking = true;
+                service.setTalk(true);
+                render();
+                return true;
+            }
+            if (talking && (action == android.view.MotionEvent.ACTION_UP
+                    || action == android.view.MotionEvent.ACTION_CANCEL)) {
+                talking = false;
+                if (service != null) {
+                    service.setTalk(false);
+                }
+                render();
+                return true;
+            }
+            return talking;
+        });
         // On its side the button shares the height with the texts around it.
         int size = landscape
                 ? dp(Math.max(110, Math.min(240, getResources().getConfiguration().screenHeightDp - 170)))
@@ -611,8 +635,15 @@ public class MainActivity extends Activity {
             chipText = "Звук не передаётся";
             titleText = "Микрофон выключен";
             hintText = "Нажмите, чтобы говорить";
-        } else if (service.ptt && service.pttKey != null && !service.pttKey.isEmpty()
-                && !service.pttDown) {
+        } else if (talking) {
+            color = GREEN;
+            off = false;
+            live = true;
+            chipText = "В эфире";
+            titleText = "Вас слышно";
+            hintText = "Отпустите, чтобы вернуть паузу";
+        } else if (service.ptt && !service.gate && service.pttKey != null
+                && !service.pttKey.isEmpty() && !service.pttDown) {
             color = AMBER;
             off = false;
             chipText = "По клавише";
@@ -624,7 +655,9 @@ public class MainActivity extends Activity {
             chipText = "Пауза";
             titleText = service.gateApp != null && !service.gateApp.isEmpty()
                     ? "Звучит " + service.gateApp : "Звучат колонки";
-            hintText = "Микрофон включится, когда станет тихо";
+            hintText = service.ptt && service.pttKey != null && !service.pttKey.isEmpty()
+                    ? "Удерживайте микрофон или " + service.pttKey + ", чтобы перебить"
+                    : "Удерживайте микрофон, чтобы перебить";
         } else {
             color = GREEN;
             off = false;
@@ -668,6 +701,7 @@ public class MainActivity extends Activity {
                     : "Назначить клавишу ›");
             ((TextView) pttSwitch.getTag()).setText(service.ptt && hasKey
                     ? (service.pttDown ? service.pttKey + " нажата: вас слышно"
+                       : service.gate ? "С паузой: " + service.pttKey + " перебивает программу"
                        : "Удерживайте " + service.pttKey + ", чтобы говорить")
                     : "Микрофон слышно, только пока клавиша нажата");
             show(thresholdSwitch, service.threshold);

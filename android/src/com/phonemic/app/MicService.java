@@ -949,6 +949,14 @@ public class MicService extends Service {
 
     /** "Pause the microphone only while this PC program plays"; "" = any sound. */
     /** The next key pressed on the PC becomes the push-to-talk key. */
+    /** The mic button is held during a pause: talk over the program meanwhile. */
+    void setTalk(boolean talk) {
+        if (talk) {
+            gated = false;        // shown at once; the PC confirms
+        }
+        request("talk", talk);
+    }
+
     void assignPttKey() {
         pttAssigning = true;
         try {
