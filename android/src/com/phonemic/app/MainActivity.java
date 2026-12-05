@@ -210,7 +210,7 @@ public class MainActivity extends Activity {
         int size = landscape
                 ? dp(Math.max(110, Math.min(240, getResources().getConfiguration().screenHeightDp - 170)))
                 // Upright: as big as leaves room for every switch below it.
-                : dp(Math.max(170, Math.min(300, getResources().getConfiguration().screenHeightDp - 650)));
+                : dp(Math.max(170, Math.min(330, getResources().getConfiguration().screenHeightDp - 580)));
         root.addView(mic, new LinearLayout.LayoutParams(size, size));
 
         title = text(landscape ? 21 : 23, TEXT, true);
