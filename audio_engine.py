@@ -609,6 +609,8 @@ class Engine:
         self.ptt_down = False    # the push-to-talk key is held right now
         self.ptt_assigning = False   # waiting for the key to use
         self._ptt_until = 0.0    # the mic stays open until then (key held, plus a tail)
+        self.phone_talk = False  # the mic button in the phone app is held: talk over the pause
+        self._talk_until = 0.0   # ...and its tail
         self.input_db = -120.0   # loudness after echo cancellation, for the threshold slider
         self._app_sock = None
         self._app_lock = threading.Lock()
@@ -900,6 +902,8 @@ class Engine:
                         self.on_settings()
                     if command.get("pttAssign"):
                         self.assign_ptt_key()
+                    if "talk" in command:     # the app's mic button held during a pause
+                        self.phone_talk = bool(command["talk"])
                     if "note" in command:     # the phone's own audio trouble, for the log
                         log.info("phone: %s", str(command["note"])[:200])
                     if "thresholdDb" in command:
@@ -928,6 +932,7 @@ class Engine:
                 log.warning("the phone app is outdated: install the new version")
                 self._set(app_outdated=True)
         finally:
+            self.phone_talk = False       # a finger cannot stay down on a lost phone
             self._app_sock = None
             sock.close()
             self._set(phone_can_listen=False, phone_can_speak=False, headphones=None)
@@ -1074,8 +1079,10 @@ class Engine:
         program stops are not lost."""
         if not self.gate:
             return False
-        if self.ptt and now < self._ptt_until:
-            return False        # the key is held: the user decides, not the pause
+        if self.phone_talk:
+            self._talk_until = now + PTT_TAIL
+        if (self.ptt and now < self._ptt_until) or now < self._talk_until:
+            return False        # the key or the app's button is held: the user interrupts
         phone = now < self._phone_loud_until and self.gate_app in ("", self.listen_app)
         return phone or now - last_loud < GATE_HOLD
 
@@ -1397,8 +1404,10 @@ class Engine:
                     pause_started = None
                 # Push to talk: open while the key is held. The output runs
                 # ~0.1 s behind the microphone, so the first word is in, and a
-                # short tail keeps the last one.
-                held_back = self.ptt and now >= self._ptt_until
+                # short tail keeps the last one. Together with pause mode the
+                # key only interrupts: the pause already decides whose turn it
+                # is, so between the program's phrases the mic is simply open.
+                held_back = self.ptt and not self.gate and now >= self._ptt_until
                 # Threshold: measured before the speech filter's delay, so it
                 # opens just in time; it holds through the gaps between words.
                 block_db = 10.0 * math.log10(float(np.mean(clean.astype(np.float64) ** 2))

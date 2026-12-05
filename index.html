@@ -241,14 +241,15 @@ function render() {
   } else if (st.muted) {
     cls = 'muted'; chip = 'Звук не передаётся'; title = 'Микрофон выключен';
     hint = 'Нажмите, чтобы говорить';
-  } else if (st.ptt && st.pttKey && !st.pttDown) {
+  } else if (st.ptt && !st.gate && st.pttKey && !st.pttDown) {
     cls = 'gated'; chip = 'По клавише';
     title = `Удерживайте ${st.pttKey}`;
     hint = 'Пока клавиша нажата, вас слышно';
   } else if (st.gate && st.gated) {
     cls = 'gated'; chip = 'Пауза';
     title = st.gateApp ? `Звучит «${st.gateName || st.gateApp}»` : 'Звучат колонки';
-    hint = 'Микрофон включится, когда станет тихо';
+    hint = st.ptt && st.pttKey ? `Удерживайте ${st.pttKey}, чтобы перебить`
+                               : 'Микрофон включится, когда станет тихо';
   } else {
     cls = 'live'; chip = 'В эфире'; title = 'Вас слышно';
     hint = 'Нажмите, чтобы выключить';
@@ -315,7 +316,9 @@ function renderPtt() {
   assign.textContent = st.pttAssigning ? 'Нажмите нужную клавишу или кнопку мыши… (Esc — отмена)'
                      : st.pttKey ? `Клавиша: ${st.pttKey}  ·  назначить другую ›` : 'Назначить клавишу ›';
   $('pttNote').textContent = st.ptt && st.pttKey
-    ? (st.pttDown ? `${st.pttKey} нажата: вас слышно` : `Удерживайте ${st.pttKey}, чтобы говорить`)
+    ? (st.pttDown ? `${st.pttKey} нажата: вас слышно`
+       : st.gate ? `С паузой: ${st.pttKey} перебивает программу`
+       : `Удерживайте ${st.pttKey}, чтобы говорить`)
     : 'Микрофон слышно, только пока клавиша нажата';
   $('thrRow').classList.toggle('show', !!st.threshold);
   const slider = $('thrDb');
