@@ -143,10 +143,11 @@
 <script>
 const $ = id => document.getElementById(id);
 let st = { v: -1, streaming: false, muted: false, phone: false };
-let online = false, stopped = false, pageBuild = null;
+let online = false, stopped = false, pageBuild = null, missingSince = 0, lastLive = 0;
 
 function render() {
   let cls, chip, title, hint;
+  if (online && st.streaming) lastLive = Date.now();
   if (stopped) {
     cls = 'off'; chip = 'Остановлено'; title = 'Микрофон остановлен';
     hint = 'Запустите «Микрофон телефона» с рабочего стола или из меню «Пуск»';
@@ -166,6 +167,12 @@ function render() {
     cls = 'off'; chip = 'Остановлено на телефоне'; title = 'Выключено на телефоне';
     hint = st.phone ? 'Нажмите на кнопку, и приложение на телефоне включится снова'
                     : 'Откройте на телефоне приложение «Микрофон для ПК»';
+  } else if (!st.streaming && !st.phone && Date.now() - lastLive < 10000) {
+    // The link just dropped (cable pulled out): the program looks for the
+    // phone over Wi-Fi by itself.
+    cls = 'off'; chip = 'Переподключение…'; title = 'Переподключаюсь…';
+    hint = 'Связь сменилась, ищу телефон по Wi-Fi';
+    setTimeout(render, 10500);
   } else if (!st.streaming) {
     cls = 'off';
     chip = st.phone ? 'Запуск…' : 'Телефон не найден';
@@ -186,8 +193,12 @@ function render() {
     const via = { wifi: 'Wi-Fi', usb: 'кабель USB', legacy: 'USB, без приложения' }[st.link];
     if (via) chip += ' · ' + via;
   }
-  // No phone yet: offer the QR code that downloads the app.
-  const noApp = online && !stopped && !st.streaming && !st.phone && !st.pairing && st.cable !== false;
+  // No phone for a while: offer the QR code that downloads the app. The
+  // delay keeps it from flashing while the link switches from cable to Wi-Fi.
+  const missing = online && !stopped && !st.streaming && !st.phone && !st.pairing && st.cable !== false;
+  if (!missing) missingSince = 0;
+  else if (!missingSince) { missingSince = Date.now(); setTimeout(render, 10500); }
+  const noApp = missing && Date.now() - missingSince > 10000;
   document.body.className = cls + (noApp ? ' noapp' : '');
   $('chip').textContent = chip;
   $('title').textContent = title;
