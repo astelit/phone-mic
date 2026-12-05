@@ -54,7 +54,7 @@ public class MainActivity extends Activity {
     private TextView listenLabel;
     private TextView listenHint;
     private TextView choose;
-    private Switch screenSwitch;
+    private IconButton screenButton;
     private TextView address;
     private boolean permissionDenied;
     private int waitingForApps = -1;   // appsVersion when the list was asked for
@@ -164,8 +164,18 @@ public class MainActivity extends Activity {
             setRequestedOrientation(landscape ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         });
-        bar.addView(rotate, new android.widget.FrameLayout.LayoutParams(dp(44), dp(44),
-                Gravity.START | Gravity.CENTER_VERTICAL));
+        // Next to it: keep the screen on (lit while on).
+        screenButton = new IconButton(this, IconButton.SCREEN);
+        screenButton.setContentDescription("Не выключать экран");
+        screenButton.setOnClickListener(v -> setKeepScreenOn(!screenButton.active, true));
+        LinearLayout leftIcons = new LinearLayout(this);
+        leftIcons.setOrientation(LinearLayout.HORIZONTAL);
+        leftIcons.addView(rotate, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout.LayoutParams screenParams = new LinearLayout.LayoutParams(dp(44), dp(44));
+        screenParams.leftMargin = dp(8);
+        leftIcons.addView(screenButton, screenParams);
+        bar.addView(leftIcons, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), Gravity.START | Gravity.CENTER_VERTICAL));
         IconButton exit = new IconButton(this, IconButton.POWER);
         exit.setContentDescription("Остановить и выйти");
         exit.setOnClickListener(v -> {
@@ -199,14 +209,15 @@ public class MainActivity extends Activity {
         // On its side the button shares the height with the texts around it.
         int size = landscape
                 ? dp(Math.max(110, Math.min(240, getResources().getConfiguration().screenHeightDp - 170)))
-                : dp(300);
+                // Upright: as big as leaves room for every switch below it.
+                : dp(Math.max(170, Math.min(300, getResources().getConfiguration().screenHeightDp - 650)));
         root.addView(mic, new LinearLayout.LayoutParams(size, size));
 
-        title = text(landscape ? 21 : 26, TEXT, true);
+        title = text(landscape ? 21 : 23, TEXT, true);
         root.addView(title, wrap(0));
-        hint = text(landscape ? 13 : 14, DIM, false);
+        hint = text(13, DIM, false);
         hint.setGravity(Gravity.CENTER);
-        root.addView(hint, wrap(landscape ? 2 : 6));
+        root.addView(hint, wrap(2));
 
         // How the audio travels right now: cable or Wi-Fi.
         link = text(13, 0xFF93C5FD, false);
@@ -215,7 +226,7 @@ public class MainActivity extends Activity {
         linkShape.setColor(0x1F3B82F6);
         link.setBackground(linkShape);
         link.setPadding(dp(14), dp(7), dp(14), dp(7));
-        root.addView(link, wrap(landscape ? 10 : 14));
+        root.addView(link, wrap(10));
 
         pairing = new LinearLayout(this);
         pairing.setOrientation(LinearLayout.HORIZONTAL);
@@ -297,17 +308,10 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
         LinearLayout.LayoutParams optionsParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        optionsParams.topMargin = dp(landscape ? 0 : 22);
+        optionsParams.topMargin = dp(landscape ? 0 : 12);
         settings.addView(options, optionsParams);
 
-        // A switch that belongs to this phone; always shown.
-        LinearLayout local = new LinearLayout(this);
-        local.setOrientation(LinearLayout.VERTICAL);
-        screenSwitch = addOption(local, "Не выключать экран", "Экран горит, пока открыто приложение",
-                () -> setKeepScreenOn(!screenSwitch.isChecked()));
-        settings.addView(local, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        setKeepScreenOn(getPreferences(MODE_PRIVATE).getBoolean("keep_screen_on", false));
+        setKeepScreenOn(getPreferences(MODE_PRIVATE).getBoolean("keep_screen_on", false), false);
 
         address = text(13, DIM, false);
         address.setGravity(Gravity.CENTER);
@@ -421,7 +425,16 @@ public class MainActivity extends Activity {
     private static final class IconButton extends View {
         static final int ROTATE = 0;
         static final int POWER = 1;
+        static final int SCREEN = 2;     // keep the screen on; lit while active
         private final int kind;
+        private final GradientDrawable shape = new GradientDrawable();
+        boolean active;
+
+        void setActive(boolean on) {
+            active = on;
+            shape.setColor(on ? 0x33F59E0B : 0x14FFFFFF);
+            invalidate();
+        }
         private final android.graphics.Paint paint = new android.graphics.Paint(
                 android.graphics.Paint.ANTI_ALIAS_FLAG);
 
@@ -432,7 +445,6 @@ public class MainActivity extends Activity {
             paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
             paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
             paint.setColor(kind == POWER ? 0xFFF87171 : 0xFF93C5FD);
-            GradientDrawable shape = new GradientDrawable();
             shape.setShape(GradientDrawable.OVAL);
             shape.setColor(0x14FFFFFF);
             setBackground(new android.graphics.drawable.RippleDrawable(
@@ -449,6 +461,28 @@ public class MainActivity extends Activity {
             if (kind == POWER) {
                 canvas.drawArc(cx - r, cy - r, cx + r, cy + r, -55, 290, false, paint);
                 canvas.drawLine(cx, cy - r * 1.2f, cx, cy - r * 0.15f, paint);
+                return;
+            }
+            if (kind == SCREEN) {
+                // A phone with a lit screen and rays: "the screen stays on".
+                float w = r * 0.85f;
+                float h = r * 1.35f;
+                float top = cy - h / 2 + r * 0.25f;
+                paint.setColor(active ? AMBER : DIM);
+                if (active) {
+                    paint.setStyle(android.graphics.Paint.Style.FILL);
+                    paint.setAlpha(90);
+                    canvas.drawRoundRect(cx - w / 2, top, cx + w / 2, top + h, r * 0.18f, r * 0.18f, paint);
+                    paint.setAlpha(255);
+                    paint.setStyle(android.graphics.Paint.Style.STROKE);
+                }
+                canvas.drawRoundRect(cx - w / 2, top, cx + w / 2, top + h, r * 0.18f, r * 0.18f, paint);
+                float ray = r * 0.32f;
+                canvas.drawLine(cx, top - r * 0.25f, cx, top - r * 0.25f - ray, paint);
+                canvas.drawLine(cx - w * 0.75f, top - r * 0.05f, cx - w * 0.75f - ray * 0.7f,
+                        top - r * 0.05f - ray * 0.7f, paint);
+                canvas.drawLine(cx + w * 0.75f, top - r * 0.05f, cx + w * 0.75f + ray * 0.7f,
+                        top - r * 0.05f - ray * 0.7f, paint);
                 return;
             }
             // A phone turning: the phone, and an arrow around it.
@@ -476,14 +510,19 @@ public class MainActivity extends Activity {
     }
 
     /** Keeps the display from dimming and locking while this screen is open. */
-    private void setKeepScreenOn(boolean keep) {
+    private void setKeepScreenOn(boolean keep, boolean tapped) {
         if (keep) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } else {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
         getPreferences(MODE_PRIVATE).edit().putBoolean("keep_screen_on", keep).apply();
-        show(screenSwitch, keep);
+        screenButton.setActive(keep);
+        if (tapped) {
+            // An icon says little on its own: say what the tap did.
+            android.widget.Toast.makeText(this, keep ? "Экран не будет гаснуть"
+                    : "Экран гаснет как обычно", android.widget.Toast.LENGTH_SHORT).show();
+        }
     }
 
     /** Sets a switch and tints its whole row, so "on" is visible at a glance. */
@@ -498,7 +537,7 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(16), dp(11), dp(12), dp(11));
+        row.setPadding(dp(16), dp(8), dp(12), dp(8));
         GradientDrawable shape = new GradientDrawable();
         shape.setCornerRadius(dp(14));
         shape.setColor(0x0DFFFFFF);
