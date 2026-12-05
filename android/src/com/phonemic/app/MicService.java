@@ -1,0 +1,586 @@
+package com.phonemic.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.PowerManager;
+import android.os.Process;
+import android.util.Log;
+
+import org.json.JSONObject;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * Streams the phone microphone to the PC program.
+ *
+ * The PC finds the phone with a UDP probe on the local network (or reaches it
+ * through the USB cable) and opens a TCP connection. Messages in both
+ * directions are frames: one type byte, a 4-byte big-endian length, payload.
+ *
+ *   phone -> PC   'N' nonce  {"nonce": "<random hex>", "id": "<phone id>"}  first frame
+ *   PC -> phone   'H' hello  {"name": "...", "pc": "<pc id>", "mac": "<hex or empty>"}
+ *   phone -> PC   'K' key    {"key": "<hex>"}  once, when the user allows a new PC
+ *                 'S' state  {"muted": .., "aec": .., "ns": .., "gate": .., "gated": ..}
+ *                 'L' level  {"l": 0..1}  loudness after echo cancellation
+ *   phone -> PC   'I' info   {"model": "...", "rate": 48000, "paired": true|false}
+ *                 'A' audio  16-bit little-endian mono PCM
+ *                 'C' command {"mute": true|false}
+ *                 'B' bye    {"reason": "stop"}  the user stopped the app: do not reopen it
+ *
+ * Pairing, like Bluetooth: a computer gets audio only after the user allows it
+ * once in the app (or plugs the phone into it: only someone with debugging
+ * access to the phone can connect through the cable). The phone then makes a
+ * random key for that computer and sends it to it, once. From then on the
+ * computer proves it knows the key with mac = HMAC-SHA256(key, nonce + "|" +
+ * its own address) over a fresh nonce: the key never travels again, a
+ * recorded proof is useless later, and one relayed from another address does
+ * not match. The microphone is opened only while an allowed computer is
+ * connected. (The audio itself is not encrypted: on an untrusted network use
+ * the cable.)
+ */
+public class MicService extends Service {
+    static final String TAG = "PhoneMic";
+    static final int UDP_PORT = 47800;
+    static final int TCP_PORT = 47801;
+    static final int RATE = 48000;
+    static final int BLOCK_BYTES = 960;          // 10 ms of 16-bit mono
+    static final String ACTION_STOP = "com.phonemic.app.STOP";
+    private static final String CHANNEL = "mic";
+
+    interface Listener {
+        void onChanged();
+    }
+
+    static volatile MicService instance;
+    static volatile Listener listener;
+    static volatile Runnable levelListener;   // wakes the button animation
+
+    // State shown by the activity.
+    volatile boolean connected;       // an allowed computer is receiving audio
+    volatile boolean muted;
+    volatile boolean aec;             // switches, owned by the PC and mirrored here
+    volatile boolean ns;
+    volatile boolean gate;
+    volatile boolean gated;           // the "pause while speakers play" is active now
+    volatile float level;             // loudness of the voice the PC sends on, 0..1
+    volatile String pcName = "";
+    volatile String linkName = "";    // how the PC is connected: cable, Wi-Fi...
+    volatile String pendingName;      // a computer is waiting for permission
+
+    private volatile boolean running;
+    private volatile Session session;
+    private ServerSocket server;
+    private DatagramSocket discovery;
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+    private WifiManager.MulticastLock multicastLock;
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        instance = this;
+        running = true;
+
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(
+                new NotificationChannel(CHANNEL, "Микрофон", NotificationManager.IMPORTANCE_LOW));
+        if (Build.VERSION.SDK_INT >= 30) {
+            startForeground(1, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+        } else {
+            startForeground(1, buildNotification());
+        }
+
+        PowerManager power = getSystemService(PowerManager.class);
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "phonemic:stream");
+        WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);
+        int wifiMode = Build.VERSION.SDK_INT >= 29
+                ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+        wifiLock = wifi.createWifiLock(wifiMode, "phonemic:wifi");
+        multicastLock = wifi.createMulticastLock("phonemic:discovery");
+        multicastLock.acquire();   // without it UDP broadcasts are filtered out
+
+        new Thread(this::discoveryLoop, "discovery").start();
+        new Thread(this::acceptLoop, "accept").start();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            // Tell the PC this was the user's choice, so it does not open the
+            // app again over the cable. Network work stays off the main thread.
+            Session current = session;
+            new Thread(() -> {
+                if (current != null && current.allowed) {
+                    try {
+                        current.send('B', "{\"reason\":\"stop\"}".getBytes(StandardCharsets.UTF_8), -1);
+                    } catch (Exception ignored) {
+                        // the PC is gone anyway
+                    }
+                }
+                stopSelf();
+            }, "stop").start();
+            return START_NOT_STICKY;
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        closeQuietly(server);
+        if (discovery != null) {
+            discovery.close();
+        }
+        Session current = session;
+        if (current != null) {
+            current.close();
+        }
+        if (multicastLock.isHeld()) {
+            multicastLock.release();
+        }
+        instance = null;
+        connected = false;
+        changed();
+        super.onDestroy();
+    }
+
+    // ------------------------------------------------------------ discovery
+
+    /** Answers "PHONEMIC?" probes so the PC can find this phone on the network. */
+    private void discoveryLoop() {
+        try {
+            discovery = new DatagramSocket(null);
+            discovery.setReuseAddress(true);
+            discovery.bind(new InetSocketAddress(UDP_PORT));
+            byte[] buffer = new byte[256];
+            byte[] reply = ("PHONEMIC! " + TCP_PORT + " " + Build.MODEL)
+                    .getBytes(StandardCharsets.UTF_8);
+            while (running) {
+                DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                discovery.receive(packet);
+                String text = new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8);
+                if (text.startsWith("PHONEMIC?")) {
+                    discovery.send(new DatagramPacket(reply, reply.length,
+                            packet.getAddress(), packet.getPort()));
+                }
+            }
+        } catch (IOException e) {
+            if (running) {
+                Log.w(TAG, "discovery stopped", e);
+            }
+        }
+    }
+
+    // ----------------------------------------------------------- connection
+
+    private void acceptLoop() {
+        try {
+            server = new ServerSocket();
+            server.setReuseAddress(true);
+            server.bind(new InetSocketAddress(TCP_PORT));
+            while (running) {
+                Socket socket = server.accept();
+                Session old = session;
+                if (old != null) {
+                    old.close();          // the newest computer wins
+                }
+                session = new Session(socket);
+                session.start();
+            }
+        } catch (IOException e) {
+            if (running) {
+                Log.w(TAG, "accept stopped", e);
+            }
+        }
+    }
+
+    /** One connected computer. */
+    private final class Session {
+        final Socket socket;
+        DataOutputStream out;
+        volatile boolean open = true;
+        volatile boolean allowed;
+        String pcId = "";
+        String name = "";
+        final String nonce = randomHex(16);
+
+        Session(Socket socket) {
+            this.socket = socket;
+        }
+
+        void start() {
+            new Thread(this::readLoop, "pc-read").start();
+        }
+
+        private void readLoop() {
+            try {
+                socket.setTcpNoDelay(true);
+                out = new DataOutputStream(socket.getOutputStream());
+                DataInputStream in = new DataInputStream(socket.getInputStream());
+                JSONObject challenge = new JSONObject();
+                challenge.put("nonce", nonce);
+                challenge.put("id", phoneId());
+                send('N', challenge.toString().getBytes(StandardCharsets.UTF_8), -1);
+                while (open) {
+                    int type = in.readUnsignedByte();
+                    int length = in.readInt();
+                    if (length < 0 || length > 65536) {
+                        throw new IOException("bad frame length " + length);
+                    }
+                    byte[] payload = new byte[length];
+                    in.readFully(payload);
+                    JSONObject json = new JSONObject(new String(payload, StandardCharsets.UTF_8));
+                    if (type == 'H') {
+                        hello(json);
+                    } else if (type == 'L' && allowed) {
+                        // Loudness of the voice after the PC has removed the
+                        // speakers' sound: this is what the button animates to.
+                        level = (float) json.optDouble("l", 0.0);
+                        Runnable wake = levelListener;
+                        if (wake != null) {
+                            wake.run();
+                        }
+                    } else if (type == 'S' && allowed) {
+                        muted = json.optBoolean("muted", muted);
+                        aec = json.optBoolean("aec", aec);
+                        ns = json.optBoolean("ns", ns);
+                        gate = json.optBoolean("gate", gate);
+                        gated = json.optBoolean("gated", gated);
+                        changed();
+                    }
+                }
+            } catch (Exception e) {
+                if (open) {
+                    Log.i(TAG, "computer disconnected: " + e);
+                }
+            } finally {
+                close();
+            }
+        }
+
+        private void hello(JSONObject json) throws Exception {
+            if (allowed || pendingName != null && session == this) {
+                return;                    // one hello per connection
+            }
+            name = json.optString("name", "компьютер");
+            if (name.length() > 64) {
+                name = name.substring(0, 64);
+            }
+            pcId = json.optString("pc", "");
+            if (!pcId.matches("[0-9a-f]{16,64}")) {
+                throw new IOException("bad computer id");
+            }
+            String key = prefs().getString("key_" + pcId, null);
+            String expected = key == null ? null
+                    : hmac(key, nonce + "|" + socket.getInetAddress().getHostAddress());
+            String mac = json.optString("mac", "");
+            if (expected != null && MessageDigest.isEqual(
+                    expected.getBytes(StandardCharsets.US_ASCII), mac.getBytes(StandardCharsets.US_ASCII))) {
+                allow();
+            } else if (socket.getInetAddress().isLoopbackAddress()) {
+                // Through the USB cable: only someone with debugging access to
+                // the phone can open this connection. Plugging in pairs.
+                grant();
+            } else {
+                sendInfo(false);
+                pendingName = name;
+                changed();
+            }
+        }
+
+        /** Pairs this computer: a new key for it, sent once, then audio. */
+        void grant() throws Exception {
+            String key = randomHex(32);
+            prefs().edit().putString("key_" + pcId, key).apply();
+            JSONObject message = new JSONObject();
+            message.put("key", key);
+            send('K', message.toString().getBytes(StandardCharsets.UTF_8), -1);
+            allow();
+        }
+
+        /** Names the route the connection came in by, from its network interface. */
+        private String describeLink() {
+            if (socket.getInetAddress().isLoopbackAddress()) {
+                return "кабель USB";
+            }
+            try {
+                NetworkInterface network = NetworkInterface.getByInetAddress(socket.getLocalAddress());
+                String id = network == null ? "" : network.getName();
+                if (id.startsWith("wlan")) {
+                    return "Wi-Fi";
+                }
+                if (id.startsWith("rndis") || id.startsWith("usb") || id.startsWith("ncm")) {
+                    return "кабель USB (режим модема)";
+                }
+                if (id.startsWith("bt") || id.startsWith("bnep")) {
+                    return "Bluetooth";
+                }
+            } catch (IOException ignored) {
+                // fall through to the generic name
+            }
+            return "сеть";
+        }
+
+        void allow() throws Exception {
+            allowed = true;
+            pcName = name;
+            linkName = describeLink();
+            pendingName = null;
+            connected = true;
+            sendInfo(true);
+            changed();
+            new Thread(this::audioLoop, "audio").start();
+        }
+
+        private void sendInfo(boolean paired) throws Exception {
+            JSONObject info = new JSONObject();
+            info.put("model", Build.MODEL);
+            info.put("rate", RATE);
+            info.put("paired", paired);
+            send('I', info.toString().getBytes(StandardCharsets.UTF_8), -1);
+        }
+
+        void send(int type, byte[] data, int length) throws IOException {
+            if (length < 0) {
+                length = data.length;
+            }
+            synchronized (this) {
+                out.writeByte(type);
+                out.writeInt(length);
+                out.write(data, 0, length);
+                out.flush();
+            }
+        }
+
+        private void audioLoop() {
+            AudioRecord recorder = null;
+            wakeLock.acquire();
+            wifiLock.acquire();
+            // Audio must not wait behind the screen or anything else.
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
+            try {
+                int minimum = AudioRecord.getMinBufferSize(RATE,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                recorder = new AudioRecord(MediaRecorder.AudioSource.MIC, RATE,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                        Math.max(minimum, BLOCK_BYTES * 8));
+                recorder.startRecording();
+                byte[] block = new byte[BLOCK_BYTES];
+                while (open) {
+                    int read = recorder.read(block, 0, block.length);
+                    if (read < 0) {
+                        throw new IOException("microphone error " + read);
+                    }
+                    if (read > 0) {
+                        send('A', block, read);
+                    }
+                }
+            } catch (Exception e) {
+                if (open) {
+                    Log.w(TAG, "audio stopped", e);
+                }
+            } finally {
+                if (recorder != null) {
+                    try {
+                        recorder.stop();
+                    } catch (IllegalStateException ignored) {
+                        // never started
+                    }
+                    recorder.release();
+                }
+                wifiLock.release();
+                wakeLock.release();
+                level = 0f;
+                close();
+            }
+        }
+
+
+        void close() {
+            if (!open) {
+                return;
+            }
+            open = false;
+            closeQuietly(socket);
+            if (session == this) {
+                session = null;
+                connected = false;
+                pendingName = null;
+                changed();
+            }
+        }
+    }
+
+    // ------------------------------------------------- called by the activity
+
+    /** Answer to "allow this computer?". */
+    void answerPairing(boolean allow) {
+        Session current = session;
+        if (current == null || current.allowed) {
+            return;
+        }
+        if (!allow) {
+            current.close();
+            return;
+        }
+        new Thread(() -> {
+            try {
+                current.grant();
+            } catch (Exception e) {
+                current.close();
+            }
+        }).start();
+    }
+
+    /** The Mute button: ask the PC, which owns the state and echoes it back. */
+    void requestMute(boolean mute) {
+        muted = mute;
+        request("mute", mute);
+    }
+
+    /** A switch: "aec", "ns" or "gate". */
+    void requestOption(String name, boolean value) {
+        if ("aec".equals(name)) {
+            aec = value;
+        } else if ("ns".equals(name)) {
+            ns = value;
+        } else if ("gate".equals(name)) {
+            gate = value;
+        }
+        request(name, value);
+    }
+
+    private void request(String name, boolean value) {
+        Session current = session;
+        if (current == null || !current.allowed) {
+            return;
+        }
+        changed();
+        new Thread(() -> {
+            try {
+                JSONObject command = new JSONObject();
+                command.put(name, value);
+                current.send('C', command.toString().getBytes(StandardCharsets.UTF_8), -1);
+            } catch (Exception e) {
+                current.close();
+            }
+        }).start();
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences("phonemic", Context.MODE_PRIVATE);
+    }
+
+    /** This phone's id, sent to computers so they know which key to use. */
+    private String phoneId() {
+        String id = prefs().getString("phone_id", null);
+        if (id == null) {
+            id = randomHex(16);
+            prefs().edit().putString("phone_id", id).remove("tokens").apply();   // old pairing scheme
+        }
+        return id;
+    }
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private static String randomHex(int bytes) {
+        byte[] data = new byte[bytes];
+        RANDOM.nextBytes(data);
+        return hex(data);
+    }
+
+    private static String hex(byte[] data) {
+        StringBuilder text = new StringBuilder(data.length * 2);
+        for (byte b : data) {
+            text.append(String.format("%02x", b & 0xff));
+        }
+        return text.toString();
+    }
+
+    /** HMAC-SHA256 of message under the hex key, as hex. */
+    static String hmac(String key, String message) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.US_ASCII), "HmacSHA256"));
+        return hex(mac.doFinal(message.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private void changed() {
+        if (running) {
+            getSystemService(NotificationManager.class).notify(1, buildNotification());
+        }
+        Listener current = listener;
+        if (current != null) {
+            current.onChanged();
+        }
+    }
+
+    private Notification buildNotification() {
+        String text;
+        if (pendingName != null) {
+            text = "Компьютер «" + pendingName + "» просит доступ";
+        } else if (!connected) {
+            text = "Ждёт компьютер";
+        } else if (muted) {
+            text = "Микрофон выключен";
+        } else {
+            text = "Передаёт звук на «" + pcName + "»";
+        }
+        int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
+        PendingIntent open = PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class), flags);
+        PendingIntent stop = PendingIntent.getService(this, 1,
+                new Intent(this, MicService.class).setAction(ACTION_STOP), flags);
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(connected && !muted ? R.drawable.ic_mic : R.drawable.ic_mic_off)
+                .setContentTitle("Микрофон для ПК")
+                .setContentText(text)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .addAction(new Notification.Action.Builder(null, "Остановить", stop).build())
+                .build();
+    }
+
+    private static void closeQuietly(java.io.Closeable closeable) {
+        if (closeable != null) {
+            try {
+                closeable.close();
+            } catch (IOException ignored) {
+                // already closed
+            }
+        }
+    }
+}
