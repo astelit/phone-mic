@@ -56,16 +56,19 @@ public class MicView extends View {
 
         float cx = getWidth() / 2f;
         float cy = getHeight() / 2f;
-        float base = 105 * density;
+        // Drawn for a 300 dp square; a smaller view (the phone on its side)
+        // gets everything scaled down, glow included.
+        float unit = Math.min(getWidth(), getHeight()) / 300f;
+        float base = 105 * unit;
         float radius = base * (1f + 0.05f * shown);
         int rgb = color & 0x00FFFFFF;
 
         if (shown > 0.02f) {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(rgb | ((int) (40 * shown) << 24));
-            canvas.drawCircle(cx, cy, radius + (10 + 30 * shown) * density, paint);
+            canvas.drawCircle(cx, cy, radius + (10 + 30 * shown) * unit, paint);
             paint.setColor(rgb | ((int) (70 * shown) << 24));
-            canvas.drawCircle(cx, cy, radius + (4 + 14 * shown) * density, paint);
+            canvas.drawCircle(cx, cy, radius + (4 + 14 * shown) * unit, paint);
         }
 
         int alpha = dimmed ? 150 : 255;
@@ -80,7 +83,7 @@ public class MicView extends View {
         canvas.drawCircle(cx, cy, radius - 1.5f * density, paint);
 
         Drawable icon = crossed ? micOff : micOn;
-        int half = Math.round(49 * density * (1f + 0.05f * shown));
+        int half = Math.round(49 * unit * (1f + 0.05f * shown));
         icon.setBounds((int) cx - half, (int) cy - half, (int) cx + half, (int) cy + half);
         icon.setTint(rgb | 0xFF000000);
         icon.setAlpha(alpha);

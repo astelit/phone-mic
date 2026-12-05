@@ -58,6 +58,7 @@ public class MainActivity extends Activity {
     private TextView address;
     private boolean permissionDenied;
     private int waitingForApps = -1;   // appsVersion when the list was asked for
+    private long exitTapped;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -141,7 +142,37 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setPadding(dp(20), dp(landscape ? 16 : 28), dp(20), dp(16));
+        root.setPadding(dp(landscape ? 12 : 16), dp(landscape ? 6 : 12), dp(landscape ? 12 : 16),
+                dp(landscape ? 6 : 16));
+
+        // Top corners: turn the screen, and stop and leave.
+        android.widget.FrameLayout bar = new android.widget.FrameLayout(this);
+        IconButton rotate = new IconButton(this, IconButton.ROTATE);
+        rotate.setContentDescription(landscape ? "Вернуть вертикально" : "Повернуть экран набок");
+        rotate.setOnClickListener(v -> {
+            // Works with auto-rotate off too; remembered until pressed again.
+            getPreferences(MODE_PRIVATE).edit().putBoolean("landscape", !landscape).apply();
+            setRequestedOrientation(landscape ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        });
+        bar.addView(rotate, new android.widget.FrameLayout.LayoutParams(dp(44), dp(44),
+                Gravity.START | Gravity.CENTER_VERTICAL));
+        IconButton exit = new IconButton(this, IconButton.POWER);
+        exit.setContentDescription("Остановить и выйти");
+        exit.setOnClickListener(v -> {
+            // A second tap within two seconds: an icon is easy to hit by chance.
+            long now = System.currentTimeMillis();
+            if (now - exitTapped < 2000) {
+                startService(new Intent(this, MicService.class).setAction(MicService.ACTION_STOP));
+                finish();
+            } else {
+                exitTapped = now;
+                android.widget.Toast.makeText(this, "Нажмите ещё раз, чтобы остановить и выйти",
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+        bar.addView(exit, new android.widget.FrameLayout.LayoutParams(dp(44), dp(44),
+                Gravity.END | Gravity.CENTER_VERTICAL));
 
         chip = text(13, DIM, false);
         GradientDrawable chipShape = new GradientDrawable();
@@ -149,19 +180,24 @@ public class MainActivity extends Activity {
         chipShape.setColor(0x0DFFFFFF);
         chip.setBackground(chipShape);
         chip.setPadding(dp(14), dp(7), dp(14), dp(7));
-        root.addView(chip, wrap(0));
+        bar.addView(chip, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        root.addView(bar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
 
         mic = new MicView(this);
         mic.setOnClickListener(v -> toggleMute());
-        if (!landscape) {
-            root.addView(mic, new LinearLayout.LayoutParams(dp(300), dp(300)));
-        }
+        // On its side the button shares the height with the texts around it.
+        int size = landscape
+                ? dp(Math.max(110, Math.min(240, getResources().getConfiguration().screenHeightDp - 170)))
+                : dp(300);
+        root.addView(mic, new LinearLayout.LayoutParams(size, size));
 
-        title = text(26, TEXT, true);
+        title = text(landscape ? 21 : 26, TEXT, true);
         root.addView(title, wrap(0));
-        hint = text(14, DIM, false);
+        hint = text(landscape ? 13 : 14, DIM, false);
         hint.setGravity(Gravity.CENTER);
-        root.addView(hint, wrap(6));
+        root.addView(hint, wrap(landscape ? 2 : 6));
 
         // How the audio travels right now: cable or Wi-Fi.
         link = text(13, 0xFF93C5FD, false);
@@ -170,7 +206,7 @@ public class MainActivity extends Activity {
         linkShape.setColor(0x1F3B82F6);
         link.setBackground(linkShape);
         link.setPadding(dp(14), dp(7), dp(14), dp(7));
-        root.addView(link, wrap(14));
+        root.addView(link, wrap(landscape ? 10 : 14));
 
         pairing = new LinearLayout(this);
         pairing.setOrientation(LinearLayout.HORIZONTAL);
@@ -183,7 +219,15 @@ public class MainActivity extends Activity {
         deny.setOnClickListener(v -> answerPairing(false));
         pairing.addView(allow);
         pairing.addView(deny);
-        root.addView(pairing, wrap(16));
+        root.addView(pairing, wrap(landscape ? 8 : 16));
+
+        // On its side the switches get a column of their own, on the right.
+        LinearLayout settings = root;
+        if (landscape) {
+            settings = new LinearLayout(this);
+            settings.setOrientation(LinearLayout.VERTICAL);
+            settings.setPadding(dp(4), dp(10), dp(16), dp(10));
+        }
 
         // Switches that belong to the PC; shown while it is connected.
         options = new LinearLayout(this);
@@ -211,62 +255,98 @@ public class MainActivity extends Activity {
                 () -> requestOption("gate", gateSwitch));
         LinearLayout.LayoutParams optionsParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        optionsParams.topMargin = dp(22);
-        root.addView(options, optionsParams);
+        optionsParams.topMargin = dp(landscape ? 0 : 22);
+        settings.addView(options, optionsParams);
 
         // A switch that belongs to this phone; always shown.
         LinearLayout local = new LinearLayout(this);
         local.setOrientation(LinearLayout.VERTICAL);
         screenSwitch = addOption(local, "Не выключать экран", "Экран горит, пока открыто приложение",
                 () -> setKeepScreenOn(!screenSwitch.isChecked()));
-        root.addView(local, new LinearLayout.LayoutParams(
+        settings.addView(local, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setKeepScreenOn(getPreferences(MODE_PRIVATE).getBoolean("keep_screen_on", false));
 
-        // Turns the screen on its side even with auto-rotate off, and back.
-        boolean locked = getPreferences(MODE_PRIVATE).getBoolean("landscape", false);
-        TextView rotate = text(14, 0xFF93C5FD, false);
-        rotate.setPadding(dp(16), dp(12), dp(16), dp(4));
-        rotate.setText(landscape ? "↻  Вернуть вертикально" : "↻  Повернуть экран набок");
-        rotate.setVisibility(landscape && !locked ? View.GONE : View.VISIBLE);  // auto-rotate did it
-        rotate.setOnClickListener(v -> {
-            getPreferences(MODE_PRIVATE).edit().putBoolean("landscape", !landscape).apply();
-            setRequestedOrientation(landscape ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-        });
-        root.addView(rotate, wrap(4));
-
         address = text(13, DIM, false);
         address.setGravity(Gravity.CENTER);
-        root.addView(address, wrap(18));
+        root.addView(address, wrap(landscape ? 8 : 18));
 
-        TextView stop = text(13, DIM, false);
-        stop.setText("Остановить и выйти");
-        stop.setPadding(dp(16), dp(12), dp(16), dp(12));
-        stop.setOnClickListener(v -> {
-            startService(new Intent(this, MicService.class).setAction(MicService.ACTION_STOP));
-            finish();
-        });
-        root.addView(stop, wrap(8));
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BACKGROUND);
-        scroll.setFillViewport(true);
-        scroll.addView(root);
         if (!landscape) {
-            return scroll;
+            return scrolling(root, true);
         }
-
         LinearLayout sides = new LinearLayout(this);
         sides.setOrientation(LinearLayout.HORIZONTAL);
         sides.setBackgroundColor(BACKGROUND);
-        sides.addView(scroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f));
-        android.widget.FrameLayout right = new android.widget.FrameLayout(this);
-        int screenHeight = getResources().getConfiguration().screenHeightDp;
-        int size = dp(Math.max(160, Math.min(300, screenHeight - 48)));
-        right.addView(mic, new android.widget.FrameLayout.LayoutParams(size, size, Gravity.CENTER));
-        sides.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        sides.addView(scrolling(root, false), new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        sides.addView(scrolling(settings, false), new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1.25f));
         return sides;
+    }
+
+    /** A scrolling column; centred vertically when it is shorter than the screen. */
+    private ScrollView scrolling(LinearLayout column, boolean top) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BACKGROUND);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        android.widget.FrameLayout holder = new android.widget.FrameLayout(this);
+        holder.addView(column, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                top ? Gravity.TOP : Gravity.CENTER_VERTICAL));
+        scroll.addView(holder);
+        return scroll;
+    }
+
+    /** A round icon button drawn in code: turn the screen, or stop and leave. */
+    private static final class IconButton extends View {
+        static final int ROTATE = 0;
+        static final int POWER = 1;
+        private final int kind;
+        private final android.graphics.Paint paint = new android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        IconButton(android.content.Context context, int kind) {
+            super(context);
+            this.kind = kind;
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+            paint.setColor(kind == POWER ? 0xFFF87171 : 0xFF93C5FD);
+            GradientDrawable shape = new GradientDrawable();
+            shape.setShape(GradientDrawable.OVAL);
+            shape.setColor(0x14FFFFFF);
+            setBackground(new android.graphics.drawable.RippleDrawable(
+                    ColorStateList.valueOf(0x33FFFFFF), shape, null));
+            setClickable(true);
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            float r = getWidth() * 0.24f;
+            paint.setStrokeWidth(getWidth() * 0.055f);
+            if (kind == POWER) {
+                canvas.drawArc(cx - r, cy - r, cx + r, cy + r, -55, 290, false, paint);
+                canvas.drawLine(cx, cy - r * 1.2f, cx, cy - r * 0.15f, paint);
+                return;
+            }
+            // A phone turning: the phone, and an arrow around it.
+            float w = r * 0.7f;
+            float h = r * 1.1f;
+            canvas.drawRoundRect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2,
+                    r * 0.15f, r * 0.15f, paint);
+            float a = r * 1.4f;
+            canvas.drawArc(cx - a, cy - a, cx + a, cy + a, 200, 250, false, paint);
+            double end = Math.toRadians(200 + 250);
+            float ex = cx + (float) (a * Math.cos(end));
+            float ey = cy + (float) (a * Math.sin(end));
+            float tip = r * 0.4f;
+            // The arrow ends at the bottom heading left: barbs point back right.
+            canvas.drawLine(ex, ey, ex + tip * 0.8f, ey - tip * 0.6f, paint);
+            canvas.drawLine(ex, ey, ex + tip * 0.8f, ey + tip * 0.6f, paint);
+        }
     }
 
     private void requestOption(String name, Switch toggle) {

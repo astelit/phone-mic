@@ -50,6 +50,8 @@ class Leveler:
 
     def process(self, block):
         """block: float32 (n, 2) as captured. Returns int16 (n, 2)."""
+        # A broken sample (inf) would drop the gain to 0 for good: silence.
+        block = np.nan_to_num(block, nan=0.0, posinf=0.0, neginf=0.0)
         peak = float(np.abs(block).max())
         target = min(DUCK_GAIN, 0.97 / peak) if peak > 0 else DUCK_GAIN
         if target > self.gain:
@@ -417,14 +419,28 @@ class AppCapture:
             _call(client, 14, [ctypes.POINTER(GUID), PVOID],
                   ctypes.byref(IID_IAudioCaptureClient), ctypes.byref(service))
             _call(client, 10, [])
-            log.info("sending %s to the phone's headphones", self.exe)
+            log.info("sending %s (pid %d) to the phone", self.exe, root)
             self.on_active(True)
             pending = np.zeros((0, 2), np.float32)
             leveler = Leveler()
             next_check = 0.0
+            next_root_check = time.monotonic() + 1.0
+            last_sound = time.monotonic()
             hold_until = 0.0
             while self._running:
                 now = time.monotonic()
+                if now >= next_root_check:
+                    # A program with many processes (a browser, Electron) can
+                    # play from another top process than the one picked: then
+                    # ours stays silent while the sound goes elsewhere.
+                    next_root_check = now + 1.0
+                    if now - last_sound > 1.0:
+                        procs = _processes()
+                        playing = {_root(pid, procs) for pid, state in self._scan(procs)
+                                   if state == 1}
+                        if playing and root not in playing:
+                            log.info("%s plays from another process: following it", self.exe)
+                            return
                 if now >= next_check:
                     next_check = now + 0.2
                     alive, turned = self._duck(root)
@@ -457,6 +473,8 @@ class AppCapture:
                 pending = np.concatenate(parts)
                 while len(pending) >= CHUNK:
                     block, pending = pending[:CHUNK], pending[CHUNK:]
+                    if np.abs(block).max() > 1e-7:
+                        last_sound = time.monotonic()
                     if time.monotonic() < hold_until:
                         continue
                     self.on_audio(leveler.process(block).tobytes())
