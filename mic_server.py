@@ -168,13 +168,15 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self.send_body(200, f.read(), "text/html; charset=utf-8")
-        elif url.path in ("/icon.png", "/favicon.ico"):
-            # The program's icon: the panel window shows it in its title bar
-            # and on the taskbar.
-            name = "icon.png" if url.path == "/icon.png" else "app.ico"
+        elif url.path in ("/icon.png", "/favicon.ico", "/qr-apk.svg"):
+            # The program's icon (title bar, taskbar) and the QR code that
+            # leads the phone's camera to the latest PhoneMic.apk.
+            name, kind = {"/icon.png": ("icon.png", "image/png"),
+                          "/favicon.ico": ("app.ico", "image/x-icon"),
+                          "/qr-apk.svg": ("qr-apk.svg", "image/svg+xml")}[url.path]
             try:
                 with open(os.path.join(HERE, name), "rb") as f:
-                    self.send_body(200, f.read(), "image/png" if name.endswith("png") else "image/x-icon")
+                    self.send_body(200, f.read(), kind)
             except OSError:
                 self.send_body(404, b"not found", "text/plain")
         elif url.path == "/api/state":
@@ -425,15 +427,18 @@ def main():
         open_pc_window()  # already running: just show the panel again
         return
 
+    # scrcpy (and its adb) is needed only for the cable; Wi-Fi works without it.
+    adb = jar = version = folder = None
     scrcpy = find_scrcpy()
-    if not scrcpy:
-        return fail("Не найден scrcpy. Установите его: winget install Genymobile.scrcpy")
-    folder = os.path.dirname(scrcpy)
-    adb = os.path.join(folder, "adb.exe")
-    jar = os.path.join(folder, "scrcpy-server")
-    if not (os.path.exists(adb) and os.path.exists(jar)):
-        return fail(f"В папке scrcpy нет adb.exe или scrcpy-server: {folder}")
-    version = scrcpy_version(scrcpy)
+    if scrcpy:
+        folder = os.path.dirname(scrcpy)
+        adb = os.path.join(folder, "adb.exe")
+        jar = os.path.join(folder, "scrcpy-server")
+        if os.path.exists(adb) and os.path.exists(jar):
+            version = scrcpy_version(scrcpy)
+        else:
+            log.warning("no adb.exe or scrcpy-server in %s: cable disabled", folder)
+            adb = jar = None
 
     saved = load_settings()
     engine = Engine(adb, jar, version, panel_url=URL, panel_port=PORT, on_change=state.bump)
@@ -447,7 +452,10 @@ def main():
     engine.on_settings = state.save
     engine.on_stuck = lambda: (_relaunch.set(), quit_app())
     state.save()
-    log.info("started, scrcpy %s in %s", version, folder)
+    if adb:
+        log.info("started, scrcpy %s in %s", version, folder)
+    else:
+        log.info("started without scrcpy: Wi-Fi only")
     engine.start()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     if "--no-window" not in sys.argv:
@@ -466,8 +474,12 @@ def main():
         engine.stop()
         # Otherwise the page left open on the phone keeps knocking on a closed
         # port, and every attempt stalls the USB link for a couple of seconds.
-        subprocess.run([adb, "reverse", "--remove", f"tcp:{PORT}"], capture_output=True,
-                       timeout=15, creationflags=NO_WINDOW)
+        if adb:
+            try:
+                subprocess.run([adb, "reverse", "--remove", f"tcp:{PORT}"], capture_output=True,
+                               timeout=15, creationflags=NO_WINDOW)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         server.server_close()
         log.info("stopped")
         if _relaunch.is_set():

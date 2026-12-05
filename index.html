@@ -87,6 +87,13 @@
   .opt.on .switch { background: #3b82f6; }
   .opt.on .switch::after { transform: translateX(18px); }
 
+  #qr { display: none; align-items: center; gap: 14px; width: min(100%, 320px);
+        background: rgba(255, 255, 255, .05); border-radius: 14px; padding: 12px; }
+  body.noapp #qr { display: flex; }
+  #qr img { width: 96px; height: 96px; border-radius: 6px; flex: none; }
+  #qr div { font-size: 13px; color: var(--dim); line-height: 1.4; }
+  #qr b { display: block; color: var(--text); font-size: 15px; font-weight: 600; margin-bottom: 2px; }
+
   #quit {
     position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
     background: none; border: 0; color: var(--dim);
@@ -109,6 +116,11 @@
   <div class="label">
     <div id="title">&nbsp;</div>
     <div id="hint"></div>
+  </div>
+
+  <div id="qr">
+    <img src="/qr-apk.svg" alt="QR-код для скачивания приложения">
+    <div><b>Нет приложения на телефоне?</b>Наведите камеру телефона на код и установите «Микрофон для ПК»</div>
   </div>
 
   <div class="options">
@@ -174,7 +186,9 @@ function render() {
     const via = { wifi: 'Wi-Fi', usb: 'кабель USB', legacy: 'USB, без приложения' }[st.link];
     if (via) chip += ' · ' + via;
   }
-  document.body.className = cls;
+  // No phone yet: offer the QR code that downloads the app.
+  const noApp = online && !stopped && !st.streaming && !st.phone && !st.pairing && st.cable !== false;
+  document.body.className = cls + (noApp ? ' noapp' : '');
   $('chip').textContent = chip;
   $('title').textContent = title;
   $('hint').textContent = hint;

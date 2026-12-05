@@ -646,6 +646,8 @@ class Engine:
     # ---- phone side
 
     def _adb(self, *args, timeout=15):
+        if not self.adb:
+            return None   # no scrcpy/adb installed: Wi-Fi only
         try:
             return subprocess.run([self.adb, *args], capture_output=True, text=True,
                                   timeout=timeout, creationflags=NO_WINDOW)
@@ -696,7 +698,7 @@ class Engine:
                     if time.monotonic() - missing_logged > 30:
                         # Explains a slow start in the log: what was looked at.
                         missing_logged = time.monotonic()
-                        state = res.stdout.strip() or res.stderr.strip() if res else "adb failed"
+                        state = res.stdout.strip() or res.stderr.strip() if res else ("adb failed" if self.adb else "no adb, Wi-Fi only")
                         log.info("phone not found yet: adb says %r; networks searched: %s",
                                  state, ", ".join(sorted(_local_addresses())) or "none")
             except OSError as exc:
