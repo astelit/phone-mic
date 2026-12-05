@@ -62,7 +62,11 @@ GATE_LEVEL = 1300
 GATE_HOLD = 0.6
 # Sound sent to the phone's own speaker is heard there this much later
 # (network, the phone's cushion and its audio buffer).
-PHONE_SPEAKER_DELAY = 0.35   # ~0.2 s on the way plus a short tail; no GATE_HOLD on top
+# A block sent to the phone leaves its speaker ~0.25 s later (140 ms cushion,
+# 60 ms track, the output itself) and what the microphone hears then reaches
+# our output ~0.2 s after that. 0.35 let go before the speaker had finished:
+# the end of every phrase leaked, and a voice assistant interrupted itself.
+PHONE_SPEAKER_DELAY = 0.6    # the round trip plus a short tail; no GATE_HOLD on top
 PTT_TAIL = 0.25              # the mic stays open this long after the key is let go
 THRESHOLD_HOLD = 0.4         # ...and this long after the voice falls under the threshold
 
@@ -896,6 +900,8 @@ class Engine:
                         self.on_settings()
                     if command.get("pttAssign"):
                         self.assign_ptt_key()
+                    if "note" in command:     # the phone's own audio trouble, for the log
+                        log.info("phone: %s", str(command["note"])[:200])
                     if "thresholdDb" in command:
                         try:
                             self.threshold_db = min(max(float(command["thresholdDb"]), -80.0), -5.0)
@@ -1068,6 +1074,8 @@ class Engine:
         program stops are not lost."""
         if not self.gate:
             return False
+        if self.ptt and now < self._ptt_until:
+            return False        # the key is held: the user decides, not the pause
         phone = now < self._phone_loud_until and self.gate_app in ("", self.listen_app)
         return phone or now - last_loud < GATE_HOLD
 

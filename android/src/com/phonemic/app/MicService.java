@@ -599,12 +599,21 @@ public class MicService extends Service {
                         }
                         recorder.startRecording();
                     }
+                    long before = System.nanoTime();
                     int read = recorder.read(block, 0, block.length);
+                    long afterRead = System.nanoTime();
                     if (read < 0) {
                         throw new IOException("microphone error " + read);
                     }
                     if (read > 0) {
                         send('A', block, read);
+                    }
+                    // A stalled microphone or link is heard as a gap: tell the PC's log which.
+                    if (afterRead - before > 250_000_000L) {
+                        note("microphone gave nothing for " + (afterRead - before) / 1_000_000 + " ms"
+                                + (recorderCallMode ? " (speaker mode)" : ""));
+                    } else if (System.nanoTime() - afterRead > 250_000_000L) {
+                        note("sending to the PC waited " + (System.nanoTime() - afterRead) / 1_000_000 + " ms");
                     }
                 }
             } catch (Exception e) {
@@ -754,6 +763,10 @@ public class MicService extends Service {
                         trackCallMode = speakerMode;
                         track = newTrack(trackCallMode);
                         track.play();
+                        seenUnderruns = 0;
+                        if (trackCallMode) {
+                            keepCallAlive();
+                        }
                     }
                     if (trackCallMode) {
                         // The phone's speaker: the "call" must never run dry. An
@@ -779,6 +792,11 @@ public class MicService extends Service {
                         }
                         track.write(block, 0, block.length);
                         lastSound = System.nanoTime();
+                        int underruns = track.getUnderrunCount();
+                        if (underruns != seenUnderruns) {
+                            seenUnderruns = underruns;
+                            note("the speaker ran dry (" + underruns + ")");
+                        }
                         continue;
                     }
                     if (buffering && queue.size() < START_BLOCKS) {
@@ -819,7 +837,47 @@ public class MicService extends Service {
             }
         }
 
+        private int seenUnderruns;
+        private Thread keeper;
+
+        /**
+         * A second, silent call track with half a second in hand. The sound
+         * track is kept short for a small delay, so a busy moment can run it
+         * dry; this one cannot, and the "call" (and the microphone with it)
+         * goes on undisturbed.
+         */
+        private synchronized void keepCallAlive() {
+            if (keeper != null) {
+                return;
+            }
+            keeper = new Thread(() -> {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+                AudioTrack silent = null;
+                try {
+                    silent = newTrack(true, RATE * 4 / 2);
+                    silent.play();
+                    while (running && speakerMode) {
+                        silent.write(SILENCE, 0, SILENCE.length);
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "call keeper stopped", e);
+                } finally {
+                    if (silent != null) {
+                        silent.release();
+                    }
+                    synchronized (Player.this) {
+                        keeper = null;
+                    }
+                }
+            }, "call-keeper");
+            keeper.start();
+        }
+
         private AudioTrack newTrack(boolean callMode) {
+            return newTrack(callMode, callMode ? RATE * 4 * 6 / 100 : RATE * 4 / 5);
+        }
+
+        private AudioTrack newTrack(boolean callMode, int bytes) {
             int minimum = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO,
                     AudioFormat.ENCODING_PCM_16BIT);
             return new AudioTrack.Builder()
@@ -836,10 +894,33 @@ public class MicService extends Service {
                             .build())
                     // 200 ms; a call is fed silence non-stop, so a full
                     // buffer there is pure delay: 60 ms.
-                    .setBufferSizeInBytes(Math.max(minimum, callMode ? RATE * 4 * 6 / 100 : RATE * 4 / 5))
+                    .setBufferSizeInBytes(Math.max(minimum, bytes))
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build();
         }
+    }
+
+    private volatile long lastNote;
+
+    /** A line for the PC's log about audio trouble here; at most one a second. */
+    private void note(String text) {
+        long now = System.nanoTime();
+        if (now - lastNote < 1_000_000_000L) {
+            return;
+        }
+        lastNote = now;
+        Session current = session;
+        if (current == null || !current.allowed) {
+            return;
+        }
+        new Thread(() -> {
+            try {
+                current.send('C', new JSONObject().put("note", text).toString()
+                        .getBytes(StandardCharsets.UTF_8), -1);
+            } catch (Exception ignored) {
+                // only a diagnostic
+            }
+        }).start();
     }
 
     private void request(String name, boolean value) {
