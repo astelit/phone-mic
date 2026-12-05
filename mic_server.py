@@ -124,6 +124,7 @@ class State:
             "listenWhy": engine.listen_wanted(),
             "listening": engine.listening,
             "headphones": engine.headphones,
+            "phoneAec": engine.phone_aec,
             # Lets a page that stayed open notice a newer index.html and reload.
             "build": int(os.path.getmtime(os.path.join(HERE, "index.html"))),
         }

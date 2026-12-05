@@ -3,6 +3,7 @@ package com.phonemic.app;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
@@ -50,6 +51,8 @@ public class MainActivity extends Activity {
     private Switch nsSwitch;
     private Switch gateSwitch;
     private Switch listenSwitch;
+    private TextView listenLabel;
+    private TextView listenHint;
     private TextView choose;
     private Switch screenSwitch;
     private TextView address;
@@ -61,6 +64,12 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().setStatusBarColor(BACKGROUND);
         getWindow().setNavigationBarColor(BACKGROUND);
+        // "Turn on its side" pressed earlier: keep it, whatever auto-rotate says.
+        if (getPreferences(MODE_PRIVATE).getBoolean("landscape", false)) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        } else if (getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        }
         setContentView(buildLayout());
         // Volume buttons set the headphones' volume (media), not the ringer.
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
@@ -121,11 +130,18 @@ public class MainActivity extends Activity {
 
     // --------------------------------------------------------------------- UI
 
+    /**
+     * Portrait: everything in one column under the big button. Landscape
+     * (the phone on its side): the controls on the left, the button on the
+     * right, where the thumb is.
+     */
     private View buildLayout() {
+        boolean landscape = getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setPadding(dp(20), dp(28), dp(20), dp(16));
+        root.setPadding(dp(20), dp(landscape ? 16 : 28), dp(20), dp(16));
 
         chip = text(13, DIM, false);
         GradientDrawable chipShape = new GradientDrawable();
@@ -137,8 +153,9 @@ public class MainActivity extends Activity {
 
         mic = new MicView(this);
         mic.setOnClickListener(v -> toggleMute());
-        LinearLayout.LayoutParams micParams = new LinearLayout.LayoutParams(dp(300), dp(300));
-        root.addView(mic, micParams);
+        if (!landscape) {
+            root.addView(mic, new LinearLayout.LayoutParams(dp(300), dp(300)));
+        }
 
         title = text(26, TEXT, true);
         root.addView(title, wrap(0));
@@ -175,16 +192,23 @@ public class MainActivity extends Activity {
                 () -> requestOption("aec", aecSwitch));
         nsSwitch = addOption(options, "Шумоподавление", "Только голос: шум, дыхание и остатки эха не проходят",
                 () -> requestOption("ns", nsSwitch));
-        gateSwitch = addOption(options, "Пауза, пока звучат колонки", "Микрофон молчит, пока идёт звук",
-                () -> requestOption("gate", gateSwitch));
         listenSwitch = addOption(options, "Звук компьютера в наушники", "",
                 () -> requestOption("listen", listenSwitch));
         // The program choice lives inside the switch's block: a tap on it
         // opens the list, a tap anywhere else in the block flips the switch.
+        LinearLayout listenTexts = (LinearLayout) ((TextView) listenSwitch.getTag()).getParent();
+        listenLabel = (TextView) listenTexts.getChildAt(0);
         choose = text(14, 0xFF93C5FD, false);
         choose.setPadding(0, dp(6), 0, dp(2));
         choose.setOnClickListener(v -> askForApps());
-        ((LinearLayout) ((TextView) listenSwitch.getTag()).getParent()).addView(choose);
+        listenTexts.addView(choose);
+        // Right above "pause": the advice to turn it on when the phone's own
+        // speaker plays next to its microphone.
+        listenHint = text(13, AMBER, false);
+        listenHint.setPadding(dp(16), 0, dp(16), dp(8));
+        options.addView(listenHint);
+        gateSwitch = addOption(options, "Пауза, пока звучат колонки", "Микрофон молчит, пока идёт звук",
+                () -> requestOption("gate", gateSwitch));
         LinearLayout.LayoutParams optionsParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         optionsParams.topMargin = dp(22);
@@ -199,9 +223,22 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setKeepScreenOn(getPreferences(MODE_PRIVATE).getBoolean("keep_screen_on", false));
 
+        // Turns the screen on its side even with auto-rotate off, and back.
+        boolean locked = getPreferences(MODE_PRIVATE).getBoolean("landscape", false);
+        TextView rotate = text(14, 0xFF93C5FD, false);
+        rotate.setPadding(dp(16), dp(12), dp(16), dp(4));
+        rotate.setText(landscape ? "↻  Вернуть вертикально" : "↻  Повернуть экран набок");
+        rotate.setVisibility(landscape && !locked ? View.GONE : View.VISIBLE);  // auto-rotate did it
+        rotate.setOnClickListener(v -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("landscape", !landscape).apply();
+            setRequestedOrientation(landscape ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        });
+        root.addView(rotate, wrap(4));
+
         address = text(13, DIM, false);
         address.setGravity(Gravity.CENTER);
-        root.addView(address, wrap(22));
+        root.addView(address, wrap(18));
 
         TextView stop = text(13, DIM, false);
         stop.setText("Остановить и выйти");
@@ -216,7 +253,20 @@ public class MainActivity extends Activity {
         scroll.setBackgroundColor(BACKGROUND);
         scroll.setFillViewport(true);
         scroll.addView(root);
-        return scroll;
+        if (!landscape) {
+            return scroll;
+        }
+
+        LinearLayout sides = new LinearLayout(this);
+        sides.setOrientation(LinearLayout.HORIZONTAL);
+        sides.setBackgroundColor(BACKGROUND);
+        sides.addView(scroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f));
+        android.widget.FrameLayout right = new android.widget.FrameLayout(this);
+        int screenHeight = getResources().getConfiguration().screenHeightDp;
+        int size = dp(Math.max(160, Math.min(300, screenHeight - 48)));
+        right.addView(mic, new android.widget.FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+        sides.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        return sides;
     }
 
     private void requestOption(String name, Switch toggle) {
@@ -353,6 +403,16 @@ public class MainActivity extends Activity {
             show(gateSwitch, service.gate);
             show(listenSwitch, service.listen);
             ((TextView) listenSwitch.getTag()).setText(listenNote(service));
+            listenLabel.setText(service.headphones == null
+                    ? "Звук компьютера в динамик" : "Звук компьютера в наушники");
+            boolean echoRisk = service.speakerMode && !service.gate;
+            listenHint.setVisibility(echoRisk ? View.VISIBLE : View.GONE);
+            listenHint.setText(android.media.audiofx.AcousticEchoCanceler.isAvailable()
+                    ? "Если микрофон всё же слышит динамик, включите «Паузу» ниже"
+                    : "В этом телефоне нет своего эхоподавления: включите «Паузу» ниже, "
+                      + "иначе микрофон услышит динамик");
+            setVolumeControlStream(service.speakerMode ? android.media.AudioManager.STREAM_VOICE_CALL
+                    : android.media.AudioManager.STREAM_MUSIC);
             boolean chosen = service.listenApp != null && !service.listenApp.isEmpty();
             choose.setText(chosen ? "Программа: " + service.listenApp + "  ·  сменить ›"
                     : "Выбрать программу ›");
@@ -403,17 +463,17 @@ public class MainActivity extends Activity {
 
     /** What "computer sound to the headphones" is doing, in a few words. */
     private static String listenNote(MicService service) {
-        if (service.headphones == null) {
-            return "Подключите наушники к телефону";
-        }
         if (service.listenApp == null || service.listenApp.isEmpty()) {
             return "Программа не выбрана";
         }
         if (!service.listen) {
             return "Выключено";
         }
-        return service.listening ? "Играет в " + service.headphones
-                : "Программа не запущена или молчит";
+        if (!service.listening) {
+            return "Программа не запущена или молчит";
+        }
+        return service.headphones == null ? "Играет в динамике телефона"
+                : "Играет в " + service.headphones;
     }
 
     private void toggleMute() {

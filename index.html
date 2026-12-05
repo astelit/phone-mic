@@ -87,6 +87,9 @@
   .opt.on .switch { background: #3b82f6; }
   .listen { display: flex; flex-direction: column; background: rgba(255, 255, 255, .05); border-radius: 14px; }
   .listen .opt { background: none; }
+  #listenHint { display: none; font-size: 12.5px; line-height: 1.4; color: #fbbf24;
+                padding: 2px 14px; }
+  #listenHint.show { display: block; }
   #listenApp {
     margin: 0 12px 12px 70px; padding: 7px 10px; border-radius: 10px;
     background: #1b212b; color: var(--text); border: 1px solid #2c3441;
@@ -139,17 +142,18 @@
       <span class="switch"></span>
       <span>Шумоподавление<small>Только голос: шум, дыхание и остатки эха не проходят</small></span>
     </button>
+    <div class="listen">
+      <button id="listen" class="opt" role="switch" aria-checked="false">
+        <span class="switch"></span>
+        <span><span id="listenTitle">Звук программы в наушники телефона</span><small id="listenNote"></small></span>
+      </button>
+      <select id="listenApp" aria-label="Какую программу слушать на телефоне"></select>
+    </div>
+    <div id="listenHint"></div>
     <button id="gate" class="opt" role="switch" aria-checked="false">
       <span class="switch"></span>
       <span>Пауза, пока звучат колонки<small>Микрофон молчит, пока идёт звук</small></span>
     </button>
-    <div class="listen">
-      <button id="listen" class="opt" role="switch" aria-checked="false">
-        <span class="switch"></span>
-        <span>Звук программы в наушники телефона<small id="listenNote"></small></span>
-      </button>
-      <select id="listenApp" aria-label="Какую программу слушать в наушниках"></select>
-    </div>
   </div>
 
   <button id="quit">Завершить работу</button>
@@ -240,8 +244,19 @@ function renderListen() {
   else if (why === 'no-phone') note = 'Телефон не подключён';
   else if (why === 'old-app') note = 'Обновите приложение на телефоне';
   else if (why === 'no-headphones') note = 'Подключите наушники к телефону. Пока звук на колонках';
-  else note = st.listening ? `${quoted} играет в ${st.headphones}` : `${quoted} не запущена или молчит`;
+  else note = !st.listening ? `${quoted} не запущена или молчит`
+            : st.headphones ? `${quoted} играет в ${st.headphones}` : `${quoted} играет в динамике телефона`;
   $('listenNote').textContent = note;
+
+  // No headphones: the phone's own speaker, next to its microphone.
+  const speaker = online && !stopped && st.phone && st.headphones === '';
+  $('listenTitle').textContent = speaker ? 'Звук программы в динамик телефона'
+                                         : 'Звук программы в наушники телефона';
+  const echoRisk = speaker && st.listen && !st.gate && why === '';
+  $('listenHint').classList.toggle('show', echoRisk);
+  $('listenHint').textContent = st.phoneAec === false
+    ? 'В этом телефоне нет своего эхоподавления: включите «Паузу» ниже, иначе микрофон услышит динамик'
+    : 'Если микрофон всё же слышит динамик телефона, включите «Паузу» ниже';
   fillApps();
 }
 

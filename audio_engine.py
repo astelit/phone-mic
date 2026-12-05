@@ -60,6 +60,9 @@ APP_FORWARD_PORT = 27185
 # "the speakers are playing", and how long the pause outlasts the sound.
 GATE_LEVEL = 1300
 GATE_HOLD = 0.6
+# Sound sent to the phone's own speaker is heard there this much later
+# (network, the phone's cushion and its audio buffer).
+PHONE_SPEAKER_DELAY = 0.6
 
 # Timing. The echo canceller needs each speaker block *before* the microphone
 # block that contains its echo, and the distance between the two must stay
@@ -572,6 +575,9 @@ class Engine:
         self.phone_can_listen = False   # the phone app can play sound sent to it
         self.headphones = None   # headphones on the phone: name, "" for none, None unknown
         self.listening = False   # the chosen program is being sent to the phone now
+        self.phone_can_speak = False    # ...and can play it on its own speaker
+        self.phone_aec = True    # the phone has a built-in echo canceller for that
+        self._phone_loud_until = 0.0    # the phone's speaker is (about to be) loud until then
         self._app_sock = None
         self._app_lock = threading.Lock()
         self._state_dirty = threading.Event()
@@ -823,7 +829,8 @@ class Engine:
                     self._set(phone=True, phone_name=str(info.get("model", "")),
                               pairing=not paired, link=kind if paired else "",
                               phone_stopped=False,
-                              phone_can_listen=paired and info.get("listen") is True)
+                              phone_can_listen=paired and info.get("listen") is True,
+                              phone_can_speak=paired and info.get("speaker") is True)
                     if paired:
                         self.send_state()
                 elif kind_byte == "B":
@@ -833,7 +840,8 @@ class Engine:
                     # Headphones plugged into or taken off the phone.
                     outputs = json.loads(payload)
                     name = str(outputs.get("name", ""))[:64] or "наушники"
-                    self._set(headphones=name if outputs.get("headphones") else "")
+                    self._set(headphones=name if outputs.get("headphones") else "",
+                              phone_aec=outputs.get("aec") is not False)
                 elif kind_byte == "C":
                     # A button or switch in the app: {"mute"|"aec"|"ns"|"gate": bool}
                     command = json.loads(payload)
@@ -863,7 +871,7 @@ class Engine:
         finally:
             self._app_sock = None
             sock.close()
-            self._set(phone_can_listen=False, headphones=None)
+            self._set(phone_can_listen=False, phone_can_speak=False, headphones=None)
         return answered
 
     def _send_app(self, kind, data):
@@ -901,9 +909,19 @@ class Engine:
             return "no-phone"
         if not self.phone_can_listen:
             return "old-app"
-        if not self.headphones:
-            return "no-headphones"
+        if not self.headphones and not self.phone_can_speak:
+            return "no-headphones"     # an app that plays to headphones only
         return ""
+
+    def _send_playback(self, pcm):
+        """A block of the chosen program for the phone. When it goes to the
+        phone's own speaker, pause mode treats it like the PC speakers: the
+        microphone stays silent while it plays (plus the trip to the phone)."""
+        if not self.headphones:
+            peak = int(np.abs(np.frombuffer(pcm, "<i2")).max()) if pcm else 0
+            if peak > GATE_LEVEL:
+                self._phone_loud_until = time.monotonic() + PHONE_SPEAKER_DELAY
+        self._send_raw("P", pcm)
 
     def _listen_loop(self):
         """Starts and stops sending the chosen program to the phone. The
@@ -924,7 +942,7 @@ class Engine:
                     log.info("headphones: stopped")
                 if want and not capture:
                     capture = app_audio.AppCapture(
-                        want, lambda pcm: self._send_raw("P", pcm),
+                        want, self._send_playback,
                         lambda active: self._set(listening=active))
                 time.sleep(0.25)
         finally:
@@ -1198,6 +1216,8 @@ class Engine:
                 # block is sent, so it cannot disturb the processing above.
                 if self.gate and int(np.abs(played.astype(np.int32)).max()) > GATE_LEVEL:
                     last_loud = now
+                if self.gate and now < self._phone_loud_until:
+                    last_loud = now        # the phone's own speaker is playing (walkie-talkie)
 
                 # Speech-only filter: everything that is not a voice becomes
                 # silence. It is the second half of "noise suppression" and

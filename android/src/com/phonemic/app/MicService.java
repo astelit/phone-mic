@@ -116,6 +116,7 @@ public class MicService extends Service {
     volatile String listenApp = "";   // ...that program's name
     volatile boolean listening;       // ...and it is being sent now
     volatile String headphones;       // name of the connected headphones, or null
+    volatile boolean speakerMode;     // ...none: the program plays on this phone's speaker
     volatile org.json.JSONArray apps; // programs with sound on the PC ('G'), when asked
     volatile int appsVersion;         // ...bumped on every answer
 
@@ -195,12 +196,51 @@ public class MicService extends Service {
         return null;
     }
 
+    /**
+     * Speaker mode: the PC program plays and there are no headphones, so it
+     * plays on this phone's speaker. The phone is put in "call" mode with the
+     * speakerphone on; the microphone and the player follow (they check
+     * speakerMode and rebuild themselves).
+     */
+    private synchronized void updateRoute() {
+        boolean want = listen && listening && headphones == null && session != null;
+        if (want == speakerMode) {
+            return;
+        }
+        speakerMode = want;
+        AudioManager audio = getSystemService(AudioManager.class);
+        try {
+            if (want) {
+                audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                if (Build.VERSION.SDK_INT >= 31) {
+                    for (AudioDeviceInfo device : audio.getAvailableCommunicationDevices()) {
+                        if (device.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                            audio.setCommunicationDevice(device);
+                        }
+                    }
+                } else {
+                    audio.setSpeakerphoneOn(true);
+                }
+            } else {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    audio.clearCommunicationDevice();
+                } else {
+                    audio.setSpeakerphoneOn(false);
+                }
+                audio.setMode(AudioManager.MODE_NORMAL);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "cannot switch the speaker", e);
+        }
+    }
+
     private void outputsChanged() {
         String now = findHeadphones();
         if (now == null ? headphones == null : now.equals(headphones)) {
             return;
         }
         headphones = now;
+        updateRoute();
         changed();
         Session current = session;
         if (current != null && current.allowed) {
@@ -249,6 +289,8 @@ public class MicService extends Service {
         if (multicastLock.isHeld()) {
             multicastLock.release();
         }
+        listening = false;
+        updateRoute();                    // leave "call" mode
         instance = null;
         connected = false;
         changed();
@@ -370,6 +412,7 @@ public class MicService extends Service {
                         listen = json.optBoolean("listen", listen);
                         listenApp = json.optString("app", listenApp);
                         listening = json.optBoolean("listening", listening);
+                        updateRoute();
                         changed();
                     }
                 }
@@ -463,6 +506,7 @@ public class MicService extends Service {
             info.put("rate", RATE);
             info.put("paired", paired);
             info.put("listen", true);
+            info.put("speaker", true);    // without headphones: the phone's own speaker
             send('I', info.toString().getBytes(StandardCharsets.UTF_8), -1);
         }
 
@@ -471,6 +515,7 @@ public class MicService extends Service {
             JSONObject outputs = new JSONObject();
             outputs.put("headphones", name != null);
             outputs.put("name", name == null ? "" : name);
+            outputs.put("aec", android.media.audiofx.AcousticEchoCanceler.isAvailable());
             send('O', outputs.toString().getBytes(StandardCharsets.UTF_8), -1);
         }
 
@@ -486,8 +531,16 @@ public class MicService extends Service {
             }
         }
 
+        /**
+         * Pumps the microphone. Normally the plain microphone ("MIC"). While
+         * the PC program plays on this phone's own speaker, the "call" source
+         * instead, with the phone's echo canceller, like a speakerphone call:
+         * it knows what the speaker plays and takes it out of the microphone.
+         */
         private void audioLoop() {
             AudioRecord recorder = null;
+            android.media.audiofx.AcousticEchoCanceler canceller = null;
+            boolean recorderCallMode = false;
             wakeLock.acquire();
             wifiLock.acquire();
             // Audio must not wait behind the screen or anything else.
@@ -495,12 +548,31 @@ public class MicService extends Service {
             try {
                 int minimum = AudioRecord.getMinBufferSize(RATE,
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                recorder = new AudioRecord(MediaRecorder.AudioSource.MIC, RATE,
-                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                        Math.max(minimum, BLOCK_BYTES * 8));
-                recorder.startRecording();
                 byte[] block = new byte[BLOCK_BYTES];
                 while (open) {
+                    if (recorder == null || recorderCallMode != speakerMode) {
+                        if (recorder != null) {
+                            stopQuietly(recorder);
+                            if (canceller != null) {
+                                canceller.release();
+                                canceller = null;
+                            }
+                        }
+                        recorderCallMode = speakerMode;
+                        recorder = new AudioRecord(recorderCallMode
+                                ? MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                                : MediaRecorder.AudioSource.MIC, RATE,
+                                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                                Math.max(minimum, BLOCK_BYTES * 8));
+                        if (recorderCallMode && android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                            canceller = android.media.audiofx.AcousticEchoCanceler.create(
+                                    recorder.getAudioSessionId());
+                            if (canceller != null) {
+                                canceller.setEnabled(true);
+                            }
+                        }
+                        recorder.startRecording();
+                    }
                     int read = recorder.read(block, 0, block.length);
                     if (read < 0) {
                         throw new IOException("microphone error " + read);
@@ -515,18 +587,25 @@ public class MicService extends Service {
                 }
             } finally {
                 if (recorder != null) {
-                    try {
-                        recorder.stop();
-                    } catch (IllegalStateException ignored) {
-                        // never started
-                    }
-                    recorder.release();
+                    stopQuietly(recorder);
+                }
+                if (canceller != null) {
+                    canceller.release();
                 }
                 wifiLock.release();
                 wakeLock.release();
                 level = 0f;
                 close();
             }
+        }
+
+        private void stopQuietly(AudioRecord recorder) {
+            try {
+                recorder.stop();
+            } catch (IllegalStateException ignored) {
+                // never started
+            }
+            recorder.release();
         }
 
 
@@ -540,6 +619,8 @@ public class MicService extends Service {
                 session = null;
                 connected = false;
                 pendingName = null;
+                listening = false;
+                updateRoute();
                 changed();
             }
         }
@@ -621,26 +702,22 @@ public class MicService extends Service {
         public void run() {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
             AudioTrack track = null;
+            boolean trackCallMode = false;
             try {
-                int minimum = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO,
-                        AudioFormat.ENCODING_PCM_16BIT);
-                track = new AudioTrack.Builder()
-                        .setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                .build())
-                        .setAudioFormat(new AudioFormat.Builder()
-                                .setSampleRate(RATE)
-                                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .build())
-                        .setBufferSizeInBytes(Math.max(minimum, RATE * 4 / 5))   // 200 ms
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .build();
-                track.play();
                 boolean buffering = true;
                 long lastSound = System.nanoTime();
                 while (running) {
+                    if (track == null || trackCallMode != speakerMode) {
+                        // Headphones: media, so Bluetooth stays in stereo. The
+                        // phone's speaker: a "call", so the phone's echo
+                        // canceller knows what it plays.
+                        if (track != null) {
+                            track.release();
+                        }
+                        trackCallMode = speakerMode;
+                        track = newTrack(trackCallMode);
+                        track.play();
+                    }
                     if (buffering && queue.size() < START_BLOCKS) {
                         if (System.nanoTime() - lastSound > 3_000_000_000L) {
                             return;                       // silence: give the track back
@@ -677,6 +754,26 @@ public class MicService extends Service {
                     thread = null;
                 }
             }
+        }
+
+        private AudioTrack newTrack(boolean callMode) {
+            int minimum = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT);
+            return new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(callMode ? AudioAttributes.USAGE_VOICE_COMMUNICATION
+                                    : AudioAttributes.USAGE_MEDIA)
+                            .setContentType(callMode ? AudioAttributes.CONTENT_TYPE_SPEECH
+                                    : AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setSampleRate(RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .build())
+                    .setBufferSizeInBytes(Math.max(minimum, RATE * 4 / 5))   // 200 ms
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build();
         }
     }
 
