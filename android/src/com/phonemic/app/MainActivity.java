@@ -49,9 +49,12 @@ public class MainActivity extends Activity {
     private Switch aecSwitch;
     private Switch nsSwitch;
     private Switch gateSwitch;
+    private Switch listenSwitch;
+    private TextView choose;
     private Switch screenSwitch;
     private TextView address;
     private boolean permissionDenied;
+    private int waitingForApps = -1;   // appsVersion when the list was asked for
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -59,6 +62,8 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(BACKGROUND);
         getWindow().setNavigationBarColor(BACKGROUND);
         setContentView(buildLayout());
+        // Volume buttons set the headphones' volume (media), not the ringer.
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         ensurePermissionsThenStart();
     }
 
@@ -172,6 +177,14 @@ public class MainActivity extends Activity {
                 () -> requestOption("ns", nsSwitch));
         gateSwitch = addOption(options, "Пауза, пока звучат колонки", "Микрофон молчит, пока идёт звук",
                 () -> requestOption("gate", gateSwitch));
+        listenSwitch = addOption(options, "Звук компьютера в наушники", "",
+                () -> requestOption("listen", listenSwitch));
+        // The program choice lives inside the switch's block: a tap on it
+        // opens the list, a tap anywhere else in the block flips the switch.
+        choose = text(14, 0xFF93C5FD, false);
+        choose.setPadding(0, dp(6), 0, dp(2));
+        choose.setOnClickListener(v -> askForApps());
+        ((LinearLayout) ((TextView) listenSwitch.getTag()).getParent()).addView(choose);
         LinearLayout.LayoutParams optionsParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         optionsParams.topMargin = dp(22);
@@ -253,6 +266,7 @@ public class MainActivity extends Activity {
         row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Switch toggle = new Switch(this);
+        toggle.setTag(noteView);         // render() may change the note
         toggle.setClickable(false);      // the row handles the tap and decides the state
         int[][] states = {{android.R.attr.state_checked}, {}};
         toggle.setThumbTintList(new ColorStateList(states, new int[]{BLUE, 0xFFB8C0CC}));
@@ -337,11 +351,69 @@ public class MainActivity extends Activity {
             show(aecSwitch, service.aec);
             show(nsSwitch, service.ns);
             show(gateSwitch, service.gate);
+            show(listenSwitch, service.listen);
+            ((TextView) listenSwitch.getTag()).setText(listenNote(service));
+            boolean chosen = service.listenApp != null && !service.listenApp.isEmpty();
+            choose.setText(chosen ? "Программа: " + service.listenApp + "  ·  сменить ›"
+                    : "Выбрать программу ›");
+            if (waitingForApps >= 0 && service.appsVersion != waitingForApps) {
+                waitingForApps = -1;
+                showApps(service);
+            }
         }
         link.setText(connected ? "Связь: " + service.linkName + "  →  " + service.pcName : "");
         link.setVisibility(connected ? View.VISIBLE : View.GONE);
         address.setText(off && !permissionDenied ? "Адрес телефона: " + localAddresses() : "");
         address.setVisibility(address.getText().length() > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    private void askForApps() {
+        MicService service = MicService.instance;
+        if (service == null || !service.connected) {
+            return;
+        }
+        waitingForApps = service.appsVersion;
+        service.requestApps();
+    }
+
+    /** The PC answered with its programs: let the user pick one. */
+    private void showApps(MicService service) {
+        org.json.JSONArray list = service.apps;
+        int count = list == null ? 0 : list.length();
+        android.app.AlertDialog.Builder dialog = new android.app.AlertDialog.Builder(
+                this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Что слушать в наушниках");
+        if (count == 0) {
+            dialog.setMessage("На компьютере сейчас нет программ со звуком. "
+                    + "Включите звук в нужной программе и попробуйте снова.");
+        } else {
+            String[] names = new String[count];
+            String[] exes = new String[count];
+            for (int i = 0; i < count; i++) {
+                org.json.JSONObject app = list.optJSONObject(i);
+                exes[i] = app == null ? "" : app.optString("exe");
+                names[i] = app == null ? "?" : app.optString("name", exes[i])
+                        + (app.optBoolean("playing") ? "  ♪" : "");
+            }
+            dialog.setItems(names, (d, which) -> service.chooseApp(
+                    exes[which], names[which].replace("  ♪", "")));
+        }
+        dialog.setNegativeButton("Отмена", null).show();
+    }
+
+    /** What "computer sound to the headphones" is doing, in a few words. */
+    private static String listenNote(MicService service) {
+        if (service.headphones == null) {
+            return "Подключите наушники к телефону";
+        }
+        if (service.listenApp == null || service.listenApp.isEmpty()) {
+            return "Программа не выбрана";
+        }
+        if (!service.listen) {
+            return "Выключено";
+        }
+        return service.listening ? "Играет в " + service.headphones
+                : "Программа не запущена или молчит";
     }
 
     private void toggleMute() {

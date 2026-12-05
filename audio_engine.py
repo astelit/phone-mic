@@ -47,8 +47,10 @@ REMOTE_JAR = "/data/local/tmp/phone-mic-server.jar"
 # The Android app (see android/). It answers UDP probes on the local network
 # and serves the microphone over TCP; through the USB cable the same TCP port
 # is reached with "adb forward". Frames: type byte, 4-byte big-endian length,
-# payload. 'H' hello and 'S' state go to the phone; 'I' info, 'A' audio
-# (16-bit mono PCM) and 'C' command come back.
+# payload. 'H' hello, 'S' state, 'G' list of programs and 'P' playback (16-bit stereo PCM of the
+# program chosen for the headphones, see app_audio.py) go to the phone; 'I'
+# info, 'A' audio (16-bit mono PCM), 'C' command and 'O' outputs (are
+# headphones connected) come back. See MicService.java.
 APP_PACKAGE = "com.phonemic.app"
 APP_UDP_PORT = 47800
 APP_TCP_PORT = 47801
@@ -366,6 +368,11 @@ class LoopbackStream(_Stream):
         return parts
 
 
+def valid_app(exe):
+    """A program file name as app_audio.list_apps() gives it, nothing else."""
+    return isinstance(exe, str) and re.fullmatch(r"[\w .()+-]{1,100}\.exe", exe, re.I) is not None
+
+
 def _mono(stereo):
     return (stereo.astype(np.int32).sum(axis=1) // 2).astype(np.int16)
 
@@ -544,6 +551,9 @@ class Engine:
         self.source = "mic"
         self.agc = False         # automatic gain: off, it lifts residual echo and noise
         self.gate = False        # optional: silence the mic while the speakers play
+        self.listen = False      # send a program's sound to the phone's headphones
+        self.listen_app = ""     # ...this program (exe name, lower case)
+        self.listen_name = ""    # ...shown as this
 
         self.pc_id = ""          # identifies this PC to the phone app (not secret)
         self.keys = {}           # phone id -> pairing key the phone gave us (secret)
@@ -559,6 +569,9 @@ class Engine:
         self.phone_stopped = False   # the user stopped the app on the phone: do not reopen it
         self.streaming = False   # microphone audio is flowing
         self.cable = True        # VB-CABLE found
+        self.phone_can_listen = False   # the phone app can play sound sent to it
+        self.headphones = None   # headphones on the phone: name, "" for none, None unknown
+        self.listening = False   # the chosen program is being sent to the phone now
         self._app_sock = None
         self._app_lock = threading.Lock()
         self._state_dirty = threading.Event()
@@ -602,7 +615,7 @@ class Engine:
         self.running = True
         self.heartbeat = time.monotonic()
         for target in (self._phone_loop, self._dsp_loop, self._state_loop, self._diag_loop,
-                       self._watchdog_loop):
+                       self._watchdog_loop, self._listen_loop):
             thread = threading.Thread(target=target, daemon=True)
             thread.start()
             self._threads.append(thread)
@@ -622,8 +635,8 @@ class Engine:
                 setattr(self, key, value)
                 changed = True
         if changed:
-            if "gated" in status:
-                self.send_state()      # the app shows the pause too
+            if "gated" in status or "listening" in status:
+                self.send_state()      # the app shows these too
             self.on_change()
 
     def pop_stats(self):
@@ -809,18 +822,31 @@ class Engine:
                     sock.settimeout(4 if paired else 120)
                     self._set(phone=True, phone_name=str(info.get("model", "")),
                               pairing=not paired, link=kind if paired else "",
-                              phone_stopped=False)
+                              phone_stopped=False,
+                              phone_can_listen=paired and info.get("listen") is True)
                     if paired:
                         self.send_state()
                 elif kind_byte == "B":
                     log.info("phone app stopped by the user")
                     self._set(phone_stopped=True)
+                elif kind_byte == "O":
+                    # Headphones plugged into or taken off the phone.
+                    outputs = json.loads(payload)
+                    name = str(outputs.get("name", ""))[:64] or "наушники"
+                    self._set(headphones=name if outputs.get("headphones") else "")
                 elif kind_byte == "C":
                     # A button or switch in the app: {"mute"|"aec"|"ns"|"gate": bool}
                     command = json.loads(payload)
+                    if command.get("list"):
+                        # The app's "choose a program": send the list ('G').
+                        threading.Thread(target=self._send_app_list, daemon=True).start()
+                    if "app" in command and (not command["app"] or valid_app(command["app"])):
+                        self.listen_app = str(command["app"]).lower()
+                        self.listen_name = str(command.get("name") or "")[:80]
+                        self.on_settings()
                     if "mute" in command:
                         self.muted = bool(command["mute"])
-                    options = [key for key in ("aec", "ns", "gate") if key in command]
+                    options = [key for key in ("aec", "ns", "gate", "listen") if key in command]
                     for key in options:
                         setattr(self, key, bool(command[key]))
                     if options:
@@ -837,18 +863,73 @@ class Engine:
         finally:
             self._app_sock = None
             sock.close()
+            self._set(phone_can_listen=False, headphones=None)
         return answered
 
     def _send_app(self, kind, data):
         sock = self._app_sock
         if not sock:
             return
-        payload = json.dumps(data).encode()
+        self._send_raw(kind, json.dumps(data).encode(), sock)
+
+    def _send_raw(self, kind, payload, sock=None):
+        sock = sock or self._app_sock
+        if not sock:
+            return
         try:
             with self._app_lock:
                 sock.sendall(kind.encode() + len(payload).to_bytes(4, "big") + payload)
         except OSError:
             pass  # the read loop notices the broken connection
+
+    def _send_app_list(self):
+        import app_audio
+        try:
+            apps = app_audio.list_apps()
+        except OSError as exc:
+            log.warning("cannot list programs: %s", exc)
+            apps = []
+        self._send_app("G", {"apps": apps[:40]})
+
+    def listen_wanted(self):
+        """Why the chosen program is not in the headphones, or "" if it should be."""
+        if not self.listen:
+            return "off"
+        if not self.listen_app:
+            return "no-app"
+        if not (self._app_sock and self.link in ("usb", "wifi")):
+            return "no-phone"
+        if not self.phone_can_listen:
+            return "old-app"
+        if not self.headphones:
+            return "no-headphones"
+        return ""
+
+    def _listen_loop(self):
+        """Starts and stops sending the chosen program to the phone. The
+        program is turned down on the speakers only while it really goes to
+        headphones: unplug them, and it plays on the speakers again."""
+        import app_audio      # here: it builds on this module's COM helpers
+        try:
+            app_audio.restore_leftovers()
+        except OSError as exc:
+            log.warning("could not check program volumes: %s", exc)
+        capture = None
+        try:
+            while self.running:
+                want = "" if self.listen_wanted() else self.listen_app
+                if capture and capture.exe != want:
+                    capture.stop()
+                    capture = None
+                    log.info("headphones: stopped")
+                if want and not capture:
+                    capture = app_audio.AppCapture(
+                        want, lambda pcm: self._send_raw("P", pcm),
+                        lambda active: self._set(listening=active))
+                time.sleep(0.25)
+        finally:
+            if capture:
+                capture.stop()
 
     def send_state(self):
         """Have the phone app shown the current buttons and switches. Only
@@ -863,7 +944,9 @@ class Engine:
             if self._state_dirty.wait(0.06):
                 self._state_dirty.clear()
                 self._send_app("S", {"muted": self.muted, "aec": self.aec, "ns": self.ns,
-                                     "gate": self.gate, "gated": self.gated})
+                                     "gate": self.gate, "gated": self.gated,
+                                     "listen": self.listen, "app": self.listen_name,
+                                     "listening": self.listening})
             level = round(self.level, 2)
             if level != sent_level and self._app_sock:
                 sent_level = level

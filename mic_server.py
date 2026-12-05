@@ -55,7 +55,7 @@ def _log_thread_crash(args):
 
 threading.excepthook = _log_thread_crash
 
-from audio_engine import Engine  # noqa: E402  (after logging is configured)
+from audio_engine import Engine, valid_app  # noqa: E402  (after logging is configured)
 
 
 def load_settings():
@@ -117,6 +117,13 @@ class State:
             "phoneName": engine.phone_name,
             "phoneStopped": engine.phone_stopped,
             "appOutdated": engine.app_outdated,
+            # The chosen program's sound in the phone's headphones.
+            "listen": engine.listen,
+            "listenApp": engine.listen_app,
+            "listenName": engine.listen_name,
+            "listenWhy": engine.listen_wanted(),
+            "listening": engine.listening,
+            "headphones": engine.headphones,
             # Lets a page that stayed open notice a newer index.html and reload.
             "build": int(os.path.getmtime(os.path.join(HERE, "index.html"))),
         }
@@ -129,6 +136,8 @@ class State:
     def save(self):
         with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump({"aec": self.engine.aec, "ns": self.engine.ns, "gate": self.engine.gate,
+                       "listen": self.engine.listen, "listen_app": self.engine.listen_app,
+                       "listen_name": self.engine.listen_name,
                        "pc_id": self.engine.pc_id, "keys": self.engine.keys}, f)
 
 
@@ -187,6 +196,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(state.snapshot())
         elif url.path == "/api/meter":
             self.send_meter()
+        elif url.path == "/api/apps":
+            # Programs with sound, for "play this one in the phone's headphones".
+            from app_audio import list_apps
+            try:
+                self.send_json(list_apps())
+            except OSError as exc:
+                log.warning("cannot list programs: %s", exc)
+                self.send_json([])
         elif url.path == "/api/levels":
             # Mean signal power since the previous call; used for diagnostics.
             self.send_json(state.engine.pop_stats())
@@ -251,6 +268,22 @@ class Handler(BaseHTTPRequestHandler):
             if value is None:
                 return self.send_json({"error": "bad request"}, 400)
             setattr(engine, self.path.rsplit("/", 1)[1], value)
+            state.save()
+        elif self.path == "/api/listen":
+            # {"on": bool} and/or {"app": "chrome.exe", "name": "Google Chrome"}
+            try:
+                request = json.loads(body)
+            except ValueError:
+                request = None
+            if not isinstance(request, dict):
+                return self.send_json({"error": "bad request"}, 400)
+            if "app" in request:
+                if request["app"] and not valid_app(request["app"]):
+                    return self.send_json({"error": "bad request"}, 400)
+                engine.listen_app = (request["app"] or "").lower()
+                engine.listen_name = str(request.get("name") or "")[:80]
+            if "on" in request:
+                engine.listen = bool(request["on"])
             state.save()
         elif self.path == "/api/record":
             # Saves the last minute of audio, for investigating a problem.
@@ -334,7 +367,7 @@ def open_pc_window():
                 r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
                 r"C:\Program Files\Google\Chrome\Application\chrome.exe"):
         if os.path.exists(exe):
-            subprocess.Popen([exe, f"--app={URL}", "--window-size=380,680"])
+            subprocess.Popen([exe, f"--app={URL}", "--window-size=380,800"])
             return
     os.startfile(URL)
 
@@ -445,6 +478,10 @@ def main():
     engine.aec = bool(saved.get("aec", True))
     engine.ns = bool(saved.get("ns", True))
     engine.gate = bool(saved.get("gate", False))   # pause mode is opt-in
+    engine.listen = bool(saved.get("listen", False))
+    if valid_app(saved.get("listen_app")):
+        engine.listen_app = saved["listen_app"]
+        engine.listen_name = str(saved.get("listen_name", ""))[:80]
     engine.pc_id = saved.get("pc_id") or secrets.token_hex(16)
     keys = saved.get("keys")
     engine.keys = dict(keys) if isinstance(keys, dict) else {}

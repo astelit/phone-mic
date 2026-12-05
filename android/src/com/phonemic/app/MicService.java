@@ -9,12 +9,19 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
+import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
 import android.util.Log;
@@ -33,6 +40,8 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -46,13 +55,23 @@ import javax.crypto.spec.SecretKeySpec;
  *
  *   phone -> PC   'N' nonce  {"nonce": "<random hex>", "id": "<phone id>"}  first frame
  *   PC -> phone   'H' hello  {"name": "...", "pc": "<pc id>", "mac": "<hex or empty>"}
+ *                 'G' programs {"apps": [{"exe": "...", "name": "...", "playing": bool}]}
+ *                            answer to the command {"list": true}; the choice goes
+ *                            back as {"app": "<exe>", "name": "...", "listen": true}
  *   phone -> PC   'K' key    {"key": "<hex>"}  once, when the user allows a new PC
  *                 'S' state  {"muted": .., "aec": .., "ns": .., "gate": .., "gated": ..}
  *                 'L' level  {"l": 0..1}  loudness after echo cancellation
- *   phone -> PC   'I' info   {"model": "...", "rate": 48000, "paired": true|false}
+ *                 'P' play   16-bit little-endian stereo PCM, 20 ms: the sound of
+ *                            the program chosen on the PC, for the headphones
+ *   phone -> PC   'I' info   {"model": "...", "rate": 48000, "paired": true|false,
+ *                             "listen": true}  (this app can play 'P')
  *                 'A' audio  16-bit little-endian mono PCM
- *                 'C' command {"mute": true|false}
+ *                 'C' command {"mute": true|false} (also "aec", "ns", "gate", "listen")
+ *                 'O' outputs {"headphones": true|false, "name": "..."}
  *                 'B' bye    {"reason": "stop"}  the user stopped the app: do not reopen it
+ *
+ * The PC sends 'P' only while headphones are connected here, so the sound
+ * never comes out of the phone's own speaker next to its microphone.
  *
  * Pairing, like Bluetooth: a computer gets audio only after the user allows it
  * once in the app (or plugs the phone into it: only someone with debugging
@@ -93,6 +112,14 @@ public class MicService extends Service {
     volatile String pcName = "";
     volatile String linkName = "";    // how the PC is connected: cable, Wi-Fi...
     volatile String pendingName;      // a computer is waiting for permission
+    volatile boolean listen;          // PC program's sound to the headphones (owned by the PC)
+    volatile String listenApp = "";   // ...that program's name
+    volatile boolean listening;       // ...and it is being sent now
+    volatile String headphones;       // name of the connected headphones, or null
+    volatile org.json.JSONArray apps; // programs with sound on the PC ('G'), when asked
+    volatile int appsVersion;         // ...bumped on every answer
+
+    private final Player player = new Player();
 
     private volatile boolean running;
     private volatile Session session;
@@ -131,8 +158,60 @@ public class MicService extends Service {
         multicastLock = wifi.createMulticastLock("phonemic:discovery");
         multicastLock.acquire();   // without it UDP broadcasts are filtered out
 
+        headphones = findHeadphones();
+        getSystemService(AudioManager.class).registerAudioDeviceCallback(new AudioDeviceCallback() {
+            @Override
+            public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
+                outputsChanged();
+            }
+
+            @Override
+            public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
+                outputsChanged();
+            }
+        }, new Handler(Looper.getMainLooper()));
+
         new Thread(this::discoveryLoop, "discovery").start();
         new Thread(this::acceptLoop, "accept").start();
+    }
+
+    // ------------------------------------------------------------ headphones
+
+    /** Name of connected headphones (Bluetooth, wired or USB), or null. */
+    private String findHeadphones() {
+        AudioManager audio = getSystemService(AudioManager.class);
+        for (AudioDeviceInfo device : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            int type = device.getType();
+            if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                    || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    || type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                    || type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    || type == 26) {                      // TYPE_BLE_HEADSET, Android 12
+                CharSequence name = device.getProductName();
+                String text = name == null ? "" : name.toString().trim();
+                return text.isEmpty() || text.equals(Build.MODEL) ? "наушники" : text;
+            }
+        }
+        return null;
+    }
+
+    private void outputsChanged() {
+        String now = findHeadphones();
+        if (now == null ? headphones == null : now.equals(headphones)) {
+            return;
+        }
+        headphones = now;
+        changed();
+        Session current = session;
+        if (current != null && current.allowed) {
+            new Thread(() -> {
+                try {
+                    current.sendOutputs();
+                } catch (Exception e) {
+                    current.close();
+                }
+            }, "outputs").start();
+        }
     }
 
     @Override
@@ -261,9 +340,19 @@ public class MicService extends Service {
                     }
                     byte[] payload = new byte[length];
                     in.readFully(payload);
+                    if (type == 'P') {
+                        if (allowed) {
+                            player.offer(payload);
+                        }
+                        continue;
+                    }
                     JSONObject json = new JSONObject(new String(payload, StandardCharsets.UTF_8));
                     if (type == 'H') {
                         hello(json);
+                    } else if (type == 'G' && allowed) {
+                        apps = json.optJSONArray("apps");
+                        appsVersion++;
+                        changed();
                     } else if (type == 'L' && allowed) {
                         // Loudness of the voice after the PC has removed the
                         // speakers' sound: this is what the button animates to.
@@ -278,6 +367,9 @@ public class MicService extends Service {
                         ns = json.optBoolean("ns", ns);
                         gate = json.optBoolean("gate", gate);
                         gated = json.optBoolean("gated", gated);
+                        listen = json.optBoolean("listen", listen);
+                        listenApp = json.optString("app", listenApp);
+                        listening = json.optBoolean("listening", listening);
                         changed();
                     }
                 }
@@ -360,6 +452,7 @@ public class MicService extends Service {
             pendingName = null;
             connected = true;
             sendInfo(true);
+            sendOutputs();
             changed();
             new Thread(this::audioLoop, "audio").start();
         }
@@ -369,7 +462,16 @@ public class MicService extends Service {
             info.put("model", Build.MODEL);
             info.put("rate", RATE);
             info.put("paired", paired);
+            info.put("listen", true);
             send('I', info.toString().getBytes(StandardCharsets.UTF_8), -1);
+        }
+
+        void sendOutputs() throws Exception {
+            String name = headphones;
+            JSONObject outputs = new JSONObject();
+            outputs.put("headphones", name != null);
+            outputs.put("name", name == null ? "" : name);
+            send('O', outputs.toString().getBytes(StandardCharsets.UTF_8), -1);
         }
 
         void send(int type, byte[] data, int length) throws IOException {
@@ -478,11 +580,131 @@ public class MicService extends Service {
             ns = value;
         } else if ("gate".equals(name)) {
             gate = value;
+        } else if ("listen".equals(name)) {
+            listen = value;
         }
         request(name, value);
     }
 
+    // ---------------------------------------------------------------- player
+
+    /**
+     * Plays the PC program's sound ('P' frames) as media, so Bluetooth
+     * headphones stay in their good stereo mode rather than the "phone call"
+     * one. A short cushion absorbs Wi-Fi hiccups; anything beyond 300 ms
+     * is dropped so the delay never grows. The track is let go after a few
+     * seconds without sound.
+     */
+    private final class Player implements Runnable {
+        // Wi-Fi and the cable deliver in bursts: 60 ms of cushion ran dry
+        // often enough to make the sound stumble.
+        private static final int START_BLOCKS = 7;     // 140 ms gathered before playing
+        private static final int MAX_BLOCKS = 25;      // 500 ms: older blocks are dropped
+        private static final int KEEP_BLOCKS = 8;
+        private final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(64);
+        private Thread thread;
+
+        void offer(byte[] block) {
+            if (!queue.offer(block)) {
+                queue.poll();
+                queue.offer(block);
+            }
+            synchronized (this) {
+                if (thread == null) {
+                    thread = new Thread(this, "player");
+                    thread.start();
+                }
+            }
+        }
+
+        @Override
+        public void run() {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
+            AudioTrack track = null;
+            try {
+                int minimum = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO,
+                        AudioFormat.ENCODING_PCM_16BIT);
+                track = new AudioTrack.Builder()
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build())
+                        .setAudioFormat(new AudioFormat.Builder()
+                                .setSampleRate(RATE)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .build())
+                        .setBufferSizeInBytes(Math.max(minimum, RATE * 4 / 5))   // 200 ms
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .build();
+                track.play();
+                boolean buffering = true;
+                long lastSound = System.nanoTime();
+                while (running) {
+                    if (buffering && queue.size() < START_BLOCKS) {
+                        if (System.nanoTime() - lastSound > 3_000_000_000L) {
+                            return;                       // silence: give the track back
+                        }
+                        Thread.sleep(5);
+                        continue;
+                    }
+                    buffering = false;
+                    if (queue.size() > MAX_BLOCKS) {
+                        while (queue.size() > KEEP_BLOCKS) {
+                            queue.poll();
+                        }
+                    }
+                    byte[] block = queue.poll(200, TimeUnit.MILLISECONDS);
+                    if (block == null) {
+                        buffering = true;                 // ran dry: gather a cushion again
+                        continue;
+                    }
+                    lastSound = System.nanoTime();
+                    track.write(block, 0, block.length);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "player stopped", e);
+            } finally {
+                if (track != null) {
+                    try {
+                        track.stop();
+                    } catch (IllegalStateException ignored) {
+                        // never started
+                    }
+                    track.release();
+                }
+                synchronized (this) {
+                    thread = null;
+                }
+            }
+        }
+    }
+
     private void request(String name, boolean value) {
+        try {
+            command(new JSONObject().put(name, value));
+        } catch (org.json.JSONException ignored) {
+            // cannot happen with a plain boolean
+        }
+    }
+
+    /** Asks the PC for its programs with sound; the answer arrives as 'G'. */
+    void requestApps() {
+        request("list", true);
+    }
+
+    /** "Play this PC program in my headphones." */
+    void chooseApp(String exe, String name) {
+        listenApp = name;
+        listen = true;
+        try {
+            command(new JSONObject().put("app", exe).put("name", name).put("listen", true));
+        } catch (org.json.JSONException ignored) {
+            // plain strings
+        }
+    }
+
+    private void command(JSONObject command) {
         Session current = session;
         if (current == null || !current.allowed) {
             return;
@@ -490,8 +712,6 @@ public class MicService extends Service {
         changed();
         new Thread(() -> {
             try {
-                JSONObject command = new JSONObject();
-                command.put(name, value);
                 current.send('C', command.toString().getBytes(StandardCharsets.UTF_8), -1);
             } catch (Exception e) {
                 current.close();

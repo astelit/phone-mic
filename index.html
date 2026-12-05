@@ -24,9 +24,9 @@
     background: radial-gradient(120% 80% at 50% 40%, #171c24 0%, var(--bg) 70%);
     color: var(--text);
     font-family: "Segoe UI", Roboto, system-ui, sans-serif;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    display: flex; flex-direction: column; align-items: center; justify-content: safe center;
     gap: 20px; padding: 24px 16px 56px;
-    user-select: none; overflow: hidden;
+    user-select: none; overflow-x: hidden; overflow-y: auto;
   }
 
   .chip {
@@ -85,6 +85,13 @@
     transition: transform .2s;
   }
   .opt.on .switch { background: #3b82f6; }
+  .listen { display: flex; flex-direction: column; background: rgba(255, 255, 255, .05); border-radius: 14px; }
+  .listen .opt { background: none; }
+  #listenApp {
+    margin: 0 12px 12px 70px; padding: 7px 10px; border-radius: 10px;
+    background: #1b212b; color: var(--text); border: 1px solid #2c3441;
+    font: inherit; font-size: 13px; cursor: pointer; outline: none;
+  }
   .opt.on .switch::after { transform: translateX(18px); }
 
   #qr { display: none; align-items: center; gap: 14px; width: min(100%, 320px);
@@ -136,6 +143,13 @@
       <span class="switch"></span>
       <span>Пауза, пока звучат колонки<small>Микрофон молчит, пока идёт звук</small></span>
     </button>
+    <div class="listen">
+      <button id="listen" class="opt" role="switch" aria-checked="false">
+        <span class="switch"></span>
+        <span>Звук программы в наушники телефона<small id="listenNote"></small></span>
+      </button>
+      <select id="listenApp" aria-label="Какую программу слушать в наушниках"></select>
+    </div>
   </div>
 
   <button id="quit">Завершить работу</button>
@@ -204,11 +218,65 @@ function render() {
   $('title').textContent = title;
   $('hint').textContent = hint;
   $('mic').disabled = cls === 'off' && !canWake();
-  for (const key of ['aec', 'ns', 'gate']) {
+  for (const key of ['aec', 'ns', 'gate', 'listen']) {
     $(key).classList.toggle('on', !!st[key]);
     $(key).setAttribute('aria-checked', !!st[key]);
   }
+  renderListen();
 }
+
+// ---- the chosen program's sound in the phone's headphones
+let apps = [];
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+function renderListen() {
+  const name = st.listenName || st.listenApp || '';
+  const quoted = name ? `«${name}»` : '';
+  const why = st.listenWhy;
+  let note;
+  if (!online || stopped) note = '';
+  else if (why === 'off') note = name ? `${quoted} → наушники телефона` : 'Выберите программу ниже';
+  else if (why === 'no-app') note = 'Выберите программу ниже';
+  else if (why === 'no-phone') note = 'Телефон не подключён';
+  else if (why === 'old-app') note = 'Обновите приложение на телефоне';
+  else if (why === 'no-headphones') note = 'Подключите наушники к телефону. Пока звук на колонках';
+  else note = st.listening ? `${quoted} играет в ${st.headphones}` : `${quoted} не запущена или молчит`;
+  $('listenNote').textContent = note;
+  fillApps();
+}
+
+function fillApps() {
+  const select = $('listenApp');
+  if (document.activeElement === select) return;     // do not close an open list
+  const list = apps.slice();
+  if (st.listenApp && !list.some(a => a.exe === st.listenApp))
+    list.push({ exe: st.listenApp, name: (st.listenName || st.listenApp) + ' (не запущена)' });
+  const html = ['<option value="">Выберите программу…</option>']
+    .concat(list.map(a => `<option value="${esc(a.exe)}">${esc(a.name)}${a.playing ? '  ♪' : ''}</option>`))
+    .join('');
+  if (select.dataset.html !== html) { select.innerHTML = html; select.dataset.html = html; }
+  select.value = st.listenApp || '';
+}
+
+async function loadApps() {
+  try { apps = await (await fetch('/api/apps')).json(); } catch (e) { return; }
+  fillApps();
+}
+
+$('listenApp').addEventListener('focus', loadApps);
+$('listenApp').addEventListener('change', e => {
+  const exe = e.target.value;
+  const app = apps.find(a => a.exe === exe);
+  send('/api/listen', { app: exe, name: app ? app.name : '', on: !!exe });
+  e.target.blur();
+});
+$('listen').addEventListener('click', () => {
+  if (!online || stopped) return;
+  if (!st.listen && !st.listenApp) { $('listenApp').focus(); return; }
+  st = { ...st, listen: !st.listen };
+  render();
+  send('/api/listen', { on: st.listen });
+});
 
 async function post(path, body) {
   const r = await fetch(path, {
@@ -304,6 +372,7 @@ function animate() {
 
 render();
 poll();
+loadApps();
 connectMeter();
 animate();
 </script>
