@@ -209,6 +209,9 @@ public class MicService extends Service {
             return;
         }
         speakerMode = want;
+        if (want) {
+            player.wake();     // the call starts now and lasts until speaker mode ends
+        }
         AudioManager audio = getSystemService(AudioManager.class);
         try {
             if (want) {
@@ -687,11 +690,18 @@ public class MicService extends Service {
         private final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(64);
         private Thread thread;
 
+        private final byte[] SILENCE = new byte[RATE * 4 / 50];   // 20 ms of stereo
+
         void offer(byte[] block) {
             if (!queue.offer(block)) {
                 queue.poll();
                 queue.offer(block);
             }
+            wake();
+        }
+
+        /** Starts the player; in speaker mode it then keeps the call going. */
+        void wake() {
             synchronized (this) {
                 if (thread == null) {
                     thread = new Thread(this, "player");
@@ -719,6 +729,32 @@ public class MicService extends Service {
                         trackCallMode = speakerMode;
                         track = newTrack(trackCallMode);
                         track.play();
+                    }
+                    if (trackCallMode) {
+                        // The phone's speaker: the "call" must never run dry. An
+                        // empty call track is paused by Android, which ends the
+                        // call; the next sound starts a new one. Each switch
+                        // re-routes the phone's audio and cut the microphone off
+                        // for up to two seconds. Pauses are filled with silence.
+                        // As below, a cushion is gathered before the sound plays.
+                        byte[] block = null;
+                        if (!buffering || queue.size() >= START_BLOCKS) {
+                            buffering = false;
+                            if (queue.size() > MAX_BLOCKS) {
+                                while (queue.size() > KEEP_BLOCKS) {
+                                    queue.poll();
+                                }
+                            }
+                            block = queue.poll();
+                            buffering = block == null;
+                        }
+                        // write() waits while the track is full: it sets the pace.
+                        if (block == null) {
+                            block = SILENCE;
+                        }
+                        track.write(block, 0, block.length);
+                        lastSound = System.nanoTime();
+                        continue;
                     }
                     if (buffering && queue.size() < START_BLOCKS) {
                         if (System.nanoTime() - lastSound > 3_000_000_000L) {
@@ -773,7 +809,9 @@ public class MicService extends Service {
                             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                             .build())
-                    .setBufferSizeInBytes(Math.max(minimum, RATE * 4 / 5))   // 200 ms
+                    // 200 ms; a call is fed silence non-stop, so a full
+                    // buffer there is pure delay: 60 ms.
+                    .setBufferSizeInBytes(Math.max(minimum, callMode ? RATE * 4 * 6 / 100 : RATE * 4 / 5))
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build();
         }
