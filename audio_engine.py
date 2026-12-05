@@ -62,7 +62,7 @@ GATE_LEVEL = 1300
 GATE_HOLD = 0.6
 # Sound sent to the phone's own speaker is heard there this much later
 # (network, the phone's cushion and its audio buffer).
-PHONE_SPEAKER_DELAY = 0.6
+PHONE_SPEAKER_DELAY = 0.35   # ~0.2 s on the way plus a short tail; no GATE_HOLD on top
 
 # Timing. The echo canceller needs each speaker block *before* the microphone
 # block that contains its echo, and the distance between the two must stay
@@ -976,6 +976,16 @@ class Engine:
                 if running:
                     running.stop()
 
+    def _paused(self, now, last_loud):
+        """Pause mode is holding the microphone right now. The PC speakers
+        get GATE_HOLD for the room's echo; the phone's speaker ends sooner,
+        its own echo canceller takes the rest, so the first words after the
+        program stops are not lost."""
+        if not self.gate:
+            return False
+        phone = now < self._phone_loud_until and self.gate_app in ("", self.listen_app)
+        return phone or now - last_loud < GATE_HOLD
+
     def _gate_app_sound(self, block):
         """A block of the pause program (float, as played): loud enough
         keeps the microphone paused. Captured before the speakers' own delay,
@@ -1260,7 +1270,7 @@ class Engine:
                     last_loud, gate_cause = now, gate_app
                 if self.gate and now < self._phone_loud_until \
                         and gate_app in ("", self.listen_app):
-                    last_loud, gate_cause = now, "phone speaker"   # walkie-talkie
+                    gate_cause = "phone speaker"   # walkie-talkie; its own end, see below
 
                 # Speech-only filter: everything that is not a voice becomes
                 # silence. It is the second half of "noise suppression" and
@@ -1269,7 +1279,7 @@ class Engine:
                 if not self.ns:
                     passed = clean
 
-                paused = self.gate and now - last_loud < GATE_HOLD
+                paused = self._paused(now, last_loud)
                 # Log each pause: how long, what caused it, and whether a voice
                 # was held back meanwhile (the user tried to speak).
                 if paused and pause_started is None:
@@ -1313,7 +1323,7 @@ class Engine:
                         cable.close()
                         cable = None
 
-            self._set(gated=self.gate and now - last_loud < GATE_HOLD)
+            self._set(gated=self._paused(now, last_loud))
 
             # Clock drift control (see "Timing").
             if loopback and synced:
