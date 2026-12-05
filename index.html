@@ -97,6 +97,25 @@
     font: inherit; font-size: 13px; cursor: pointer; outline: none;
   }
   .opt.on .switch::after { transform: translateX(18px); }
+  .subBtn { margin: -4px 12px 12px 70px; padding: 0; background: none; border: 0; text-align: left;
+            color: #93c5fd; font: inherit; font-size: 13px; cursor: pointer; }
+  .subBtn:hover { text-decoration: underline; }
+  .subBtn.waiting { color: #fbbf24; }
+  #thrRow { display: none; align-items: center; gap: 10px; margin: -2px 14px 14px 70px; }
+  #thrRow.show { display: flex; }
+  #thrTrack { position: relative; flex: 1; height: 22px; }
+  /* The voice's loudness behind the slider: green above the threshold, grey under it. */
+  #thrLevel { position: absolute; left: 0; top: 8px; height: 6px; width: 0; border-radius: 3px;
+              background: #5b6472; }
+  #thrLevel.over { background: #22c55e; }
+  #thrTrack::before { content: ''; position: absolute; left: 0; right: 0; top: 8px; height: 6px;
+                      border-radius: 3px; background: #2c3441; }
+  #thrDb { position: absolute; inset: 0; width: 100%; margin: 0; background: transparent;
+           -webkit-appearance: none; appearance: none; cursor: pointer; }
+  #thrDb::-webkit-slider-runnable-track { height: 22px; background: transparent; }
+  #thrDb::-webkit-slider-thumb { -webkit-appearance: none; width: 6px; height: 22px;
+                                 border-radius: 3px; background: #e8ecf1; }
+  #thrValue { font-size: 12.5px; color: var(--dim); min-width: 52px; text-align: right; }
 
   #qr { display: none; align-items: center; gap: 14px; width: min(100%, 320px);
         background: rgba(255, 255, 255, .05); border-radius: 14px; padding: 12px; }
@@ -105,8 +124,9 @@
   #qr div { font-size: 13px; color: var(--dim); line-height: 1.4; }
   #qr b { display: block; color: var(--text); font-size: 15px; font-weight: 600; margin-bottom: 2px; }
 
+  /* In the flow under the switches: pinned to the window it covered the last one. */
   #quit {
-    position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+    flex: none; margin-top: -8px;
     background: none; border: 0; color: var(--dim);
     font: inherit; font-size: 13px; padding: 10px 16px; cursor: pointer;
   }
@@ -158,6 +178,23 @@
       </button>
       <select id="gateApp" class="appSelect" aria-label="Звук какой программы ставит микрофон на паузу"></select>
     </div>
+    <div class="listen">
+      <button id="ptt" class="opt" role="switch" aria-checked="false">
+        <span class="switch"></span>
+        <span>Говорить по клавише<small id="pttNote">Микрофон слышно, только пока клавиша нажата</small></span>
+      </button>
+      <button id="pttAssign" class="subBtn"></button>
+    </div>
+    <div class="listen">
+      <button id="threshold" class="opt" role="switch" aria-checked="false">
+        <span class="switch"></span>
+        <span>Порог микрофона<small id="thresholdNote">Голос тише порога не передаётся</small></span>
+      </button>
+      <div id="thrRow">
+        <div id="thrTrack"><div id="thrLevel"></div><input id="thrDb" type="range" min="-70" max="-10" step="1" aria-label="Порог микрофона, дБ"></div>
+        <span id="thrValue"></span>
+      </div>
+    </div>
   </div>
 
   <button id="quit">Завершить работу</button>
@@ -204,6 +241,10 @@ function render() {
   } else if (st.muted) {
     cls = 'muted'; chip = 'Звук не передаётся'; title = 'Микрофон выключен';
     hint = 'Нажмите, чтобы говорить';
+  } else if (st.ptt && st.pttKey && !st.pttDown) {
+    cls = 'gated'; chip = 'По клавише';
+    title = `Удерживайте ${st.pttKey}`;
+    hint = 'Пока клавиша нажата, вас слышно';
   } else if (st.gate && st.gated) {
     cls = 'gated'; chip = 'Пауза';
     title = st.gateApp ? `Звучит «${st.gateName || st.gateApp}»` : 'Звучат колонки';
@@ -227,7 +268,7 @@ function render() {
   $('title').textContent = title;
   $('hint').textContent = hint;
   $('mic').disabled = cls === 'off' && !canWake();
-  for (const key of ['aec', 'ns', 'gate', 'listen']) {
+  for (const key of ['aec', 'ns', 'gate', 'listen', 'ptt', 'threshold']) {
     $(key).classList.toggle('on', !!st[key]);
     $(key).setAttribute('aria-checked', !!st[key]);
   }
@@ -263,7 +304,60 @@ function renderListen() {
     ? 'В этом телефоне нет своего эхоподавления: включите «Паузу» ниже, иначе микрофон услышит динамик'
     : 'Если микрофон всё же слышит динамик телефона, включите «Паузу» ниже';
   renderGate();
+  renderPtt();
   fillApps();
+}
+
+// ---- push to talk and the threshold
+function renderPtt() {
+  const assign = $('pttAssign');
+  assign.classList.toggle('waiting', !!st.pttAssigning);
+  assign.textContent = st.pttAssigning ? 'Нажмите нужную клавишу или кнопку мыши… (Esc — отмена)'
+                     : st.pttKey ? `Клавиша: ${st.pttKey}  ·  назначить другую ›` : 'Назначить клавишу ›';
+  $('pttNote').textContent = st.ptt && st.pttKey
+    ? (st.pttDown ? `${st.pttKey} нажата: вас слышно` : `Удерживайте ${st.pttKey}, чтобы говорить`)
+    : 'Микрофон слышно, только пока клавиша нажата';
+  $('thrRow').classList.toggle('show', !!st.threshold);
+  const slider = $('thrDb');
+  if (document.activeElement !== slider && st.thresholdDb != null) slider.value = st.thresholdDb;
+  $('thrValue').textContent = slider.value + ' дБ';
+}
+
+let thrSend = 0;
+$('thrDb').addEventListener('input', e => {
+  $('thrValue').textContent = e.target.value + ' дБ';
+  st.thresholdDb = +e.target.value;
+  showInput();
+  clearTimeout(thrSend);       // the setting is saved once the slider rests
+  thrSend = setTimeout(() => send('/api/threshold', { db: +e.target.value }), 150);
+});
+$('thrDb').addEventListener('change', e => e.target.blur());
+$('ptt').addEventListener('click', () => {
+  if (!online || stopped) return;
+  st = { ...st, ptt: !st.ptt };
+  render();
+  send('/api/ptt', { on: st.ptt });
+});
+$('pttAssign').addEventListener('click', () => {
+  if (!online || stopped) return;
+  st = { ...st, pttAssigning: true };
+  render();
+  send('/api/ptt', { assign: true });
+});
+$('threshold').addEventListener('click', () => {
+  if (!online || stopped) return;
+  st = { ...st, threshold: !st.threshold };
+  render();
+  send('/api/threshold', { on: st.threshold });
+});
+
+// The voice's loudness on the slider's scale (-70..-10 dB).
+let inputDb = -90;
+function showInput() {
+  const bar = $('thrLevel');
+  const share = Math.min(Math.max((inputDb + 70) / 60, 0), 1);
+  bar.style.width = (share * 100).toFixed(1) + '%';
+  bar.classList.toggle('over', inputDb > (st.thresholdDb ?? -40));
 }
 
 // Pause mode: any sound of the speakers, or only one program (an assistant),
@@ -382,6 +476,8 @@ $('aec').addEventListener('click', () => toggleOption('aec'));
 $('ns').addEventListener('click', () => toggleOption('ns'));
 $('gate').addEventListener('click', () => toggleOption('gate'));
 document.addEventListener('keydown', e => {
+  // With push to talk the key may be Space or M itself: no shortcut then.
+  if (st.ptt || st.pttAssigning) return;
   if ((e.code === 'Space' || e.code === 'KeyM') && !e.repeat) { e.preventDefault(); toggle(); }
 });
 $('quit').addEventListener('click', async () => {
@@ -403,7 +499,12 @@ keepAwake();
 let levelTarget = 0, levelShown = 0;
 function connectMeter() {
   const meter = new EventSource('/api/meter');
-  meter.onmessage = e => { levelTarget = parseFloat(e.data) || 0; kick(); };
+  meter.onmessage = e => {
+    const [level, input] = e.data.split(' ');
+    levelTarget = parseFloat(level) || 0;
+    if (input !== undefined) { inputDb = parseFloat(input); showInput(); }
+    kick();
+  };
   meter.onerror = () => { levelTarget = 0; kick(); };   // EventSource reconnects by itself
 }
 // Runs only while the level moves: a loop on every frame kept the browser

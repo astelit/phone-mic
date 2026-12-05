@@ -62,6 +62,10 @@ public class MainActivity extends Activity {
     private boolean forGate;           // the program list was asked for the pause, not the headphones
     private TextView gateLabel;
     private TextView gateChoose;
+    private Switch pttSwitch;
+    private TextView pttAssign;
+    private Switch thresholdSwitch;
+    private ThresholdView thresholdView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -85,6 +89,7 @@ public class MainActivity extends Activity {
         super.onResume();
         MicService.listener = () -> runOnUiThread(this::render);
         MicService.levelListener = mic::postInvalidate;
+        MicService.inputListener = thresholdView::postInvalidate;
         mic.setAnimating(true);
         render();
     }
@@ -93,6 +98,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         MicService.listener = null;
         MicService.levelListener = null;
+        MicService.inputListener = null;
         mic.setAnimating(false);
         super.onPause();
     }
@@ -264,6 +270,31 @@ public class MainActivity extends Activity {
         gateChoose.setPadding(0, dp(6), 0, dp(2));
         gateChoose.setOnClickListener(v -> askForApps(true));
         gateTexts.addView(gateChoose);
+
+        // Push to talk: a key on the PC's keyboard or mouse opens the mic
+        // while held. The key is picked on the PC: the next one pressed there.
+        pttSwitch = addOption(options, "Говорить по клавише", "Микрофон слышно, только пока клавиша нажата",
+                () -> requestOption("ptt", pttSwitch));
+        LinearLayout pttTexts = (LinearLayout) ((TextView) pttSwitch.getTag()).getParent();
+        pttAssign = text(14, 0xFF93C5FD, false);
+        pttAssign.setPadding(0, dp(6), 0, dp(2));
+        pttAssign.setOnClickListener(v -> {
+            MicService service = MicService.instance;
+            if (service != null && service.connected) {
+                service.assignPttKey();
+                render();
+            }
+        });
+        pttTexts.addView(pttAssign);
+
+        // Threshold: a voice quieter than this is not sent on. The bar shows
+        // the voice's loudness right now, green when it is over the line.
+        thresholdSwitch = addOption(options, "Порог микрофона", "Голос тише порога не передаётся",
+                () -> requestOption("threshold", thresholdSwitch));
+        LinearLayout thresholdTexts = (LinearLayout) ((TextView) thresholdSwitch.getTag()).getParent();
+        thresholdView = new ThresholdView(this);
+        thresholdTexts.addView(thresholdView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
         LinearLayout.LayoutParams optionsParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         optionsParams.topMargin = dp(landscape ? 0 : 22);
@@ -307,6 +338,83 @@ public class MainActivity extends Activity {
                 top ? Gravity.TOP : Gravity.CENTER_VERTICAL));
         scroll.addView(holder);
         return scroll;
+    }
+
+    /**
+     * The threshold slider (-70..-10 dB) over a bar with the voice's loudness
+     * on the PC right now: green above the line, grey below it. Drag to set.
+     */
+    private static final class ThresholdView extends View {
+        static final int LOW = -70;
+        static final int HIGH = -10;
+        private final android.graphics.Paint paint = new android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final float density;
+        private Integer dragged;          // the value while a finger moves it
+
+        ThresholdView(android.content.Context context) {
+            super(context);
+            density = context.getResources().getDisplayMetrics().density;
+            paint.setTextSize(12 * density);
+        }
+
+        private float share(int db) {
+            return Math.max(0f, Math.min(1f, (db - LOW) / (float) (HIGH - LOW)));
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            MicService service = MicService.instance;
+            int value = dragged != null ? dragged : service != null ? service.thresholdDb : -40;
+            int input = service != null ? service.inputDb : -90;
+            float label = 56 * density;
+            float left = 0;
+            float right = getWidth() - label;
+            float cy = getHeight() / 2f;
+            float h = 6 * density;
+            float width = right - left;
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            paint.setColor(0xFF2C3441);
+            canvas.drawRoundRect(left, cy - h / 2, right, cy + h / 2, h / 2, h / 2, paint);
+            paint.setColor(input > value ? GREEN : GREY);
+            canvas.drawRoundRect(left, cy - h / 2, left + width * share(input), cy + h / 2,
+                    h / 2, h / 2, paint);
+            float x = left + width * share(value);
+            paint.setColor(TEXT);
+            canvas.drawRoundRect(x - 3 * density, cy - 11 * density, x + 3 * density,
+                    cy + 11 * density, 3 * density, 3 * density, paint);
+            paint.setColor(DIM);
+            canvas.drawText(value + " дБ", right + 10 * density, cy + 4 * density, paint);
+        }
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent event) {
+            float width = getWidth() - 56 * density;
+            int db = Math.round(LOW + (HIGH - LOW) * Math.max(0f, Math.min(1f, event.getX() / width)));
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    getParent().requestDisallowInterceptTouchEvent(true);   // not the scroll
+                    dragged = db;
+                    break;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    dragged = db;
+                    break;
+                case android.view.MotionEvent.ACTION_UP:
+                    dragged = null;
+                    MicService service = MicService.instance;
+                    if (service != null && service.connected) {
+                        service.setThresholdDb(db);
+                    }
+                    break;
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    dragged = null;
+                    break;
+                default:
+                    break;
+            }
+            invalidate();
+            return true;
+        }
     }
 
     /** A round icon button drawn in code: turn the screen, or stop and leave. */
@@ -464,6 +572,13 @@ public class MainActivity extends Activity {
             chipText = "Звук не передаётся";
             titleText = "Микрофон выключен";
             hintText = "Нажмите, чтобы говорить";
+        } else if (service.ptt && service.pttKey != null && !service.pttKey.isEmpty()
+                && !service.pttDown) {
+            color = AMBER;
+            off = false;
+            chipText = "По клавише";
+            titleText = "Удерживайте " + service.pttKey;
+            hintText = "Пока клавиша на компьютере нажата, вас слышно";
         } else if (service.gate && service.gated) {
             color = AMBER;
             off = false;
@@ -505,6 +620,20 @@ public class MainActivity extends Activity {
                       + "иначе микрофон услышит динамик");
             setVolumeControlStream(service.speakerMode ? android.media.AudioManager.STREAM_VOICE_CALL
                     : android.media.AudioManager.STREAM_MUSIC);
+            show(pttSwitch, service.ptt);
+            boolean hasKey = service.pttKey != null && !service.pttKey.isEmpty();
+            pttAssign.setTextColor(service.pttAssigning ? AMBER : 0xFF93C5FD);
+            pttAssign.setText(service.pttAssigning
+                    ? "Нажмите клавишу на компьютере… (Esc — отмена)"
+                    : hasKey ? "Клавиша: " + service.pttKey + "  ·  назначить другую ›"
+                    : "Назначить клавишу ›");
+            ((TextView) pttSwitch.getTag()).setText(service.ptt && hasKey
+                    ? (service.pttDown ? service.pttKey + " нажата: вас слышно"
+                       : "Удерживайте " + service.pttKey + ", чтобы говорить")
+                    : "Микрофон слышно, только пока клавиша нажата");
+            show(thresholdSwitch, service.threshold);
+            thresholdView.setVisibility(service.threshold ? View.VISIBLE : View.GONE);
+            thresholdView.invalidate();
             boolean gateChosen = service.gateApp != null && !service.gateApp.isEmpty();
             gateLabel.setText(gateChosen ? "Пауза, пока звучит программа" : "Пауза, пока звучат колонки");
             ((TextView) gateSwitch.getTag()).setText(gateChosen

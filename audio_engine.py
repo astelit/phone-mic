@@ -63,6 +63,23 @@ GATE_HOLD = 0.6
 # Sound sent to the phone's own speaker is heard there this much later
 # (network, the phone's cushion and its audio buffer).
 PHONE_SPEAKER_DELAY = 0.35   # ~0.2 s on the way plus a short tail; no GATE_HOLD on top
+PTT_TAIL = 0.25              # the mic stays open this long after the key is let go
+THRESHOLD_HOLD = 0.4         # ...and this long after the voice falls under the threshold
+
+
+def key_name(vk):
+    """A readable name of a key or mouse button (Windows virtual-key code)."""
+    mouse = {4: "Средняя кнопка мыши", 5: "Боковая кнопка мыши 1", 6: "Боковая кнопка мыши 2"}
+    if vk in mouse:
+        return mouse[vk]
+    user32 = ctypes.windll.user32
+    scan = user32.MapVirtualKeyW(vk, 0)
+    extended = vk in (0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E,
+                      0xA3, 0xA5, 0x6F, 0x90)
+    text = ctypes.create_unicode_buffer(64)
+    if scan and user32.GetKeyNameTextW((scan << 16) | (extended << 24), text, 64):
+        return text.value
+    return f"Клавиша {vk}"
 
 # Timing. The echo canceller needs each speaker block *before* the microphone
 # block that contains its echo, and the distance between the two must stay
@@ -556,6 +573,10 @@ class Engine:
         self.gate = False        # optional: silence the mic while the speakers play
         self.gate_app = ""       # ...only this program's sound ("" = any sound)
         self.gate_name = ""
+        self.ptt = False         # push to talk: the mic is heard only while a key is held
+        self.ptt_key = 0         # ...this key or mouse button (Windows virtual-key code)
+        self.threshold = False   # quieter than threshold_db never goes out
+        self.threshold_db = -40.0
         self.listen = False      # send a program's sound to the phone's headphones
         self.listen_app = ""     # ...this program (exe name, lower case)
         self.listen_name = ""    # ...shown as this
@@ -581,6 +602,10 @@ class Engine:
         self.phone_aec = True    # the phone has a built-in echo canceller for that
         self._phone_loud_until = 0.0    # the phone's speaker is (about to be) loud until then
         self._gate_app_loud_until = 0.0  # the pause program is playing until then
+        self.ptt_down = False    # the push-to-talk key is held right now
+        self.ptt_assigning = False   # waiting for the key to use
+        self._ptt_until = 0.0    # the mic stays open until then (key held, plus a tail)
+        self.input_db = -120.0   # loudness after echo cancellation, for the threshold slider
         self._app_sock = None
         self._app_lock = threading.Lock()
         self._state_dirty = threading.Event()
@@ -624,7 +649,7 @@ class Engine:
         self.running = True
         self.heartbeat = time.monotonic()
         for target in (self._phone_loop, self._dsp_loop, self._state_loop, self._diag_loop,
-                       self._watchdog_loop, self._listen_loop):
+                       self._watchdog_loop, self._listen_loop, self._ptt_loop):
             thread = threading.Thread(target=target, daemon=True)
             thread.start()
             self._threads.append(thread)
@@ -644,7 +669,7 @@ class Engine:
                 setattr(self, key, value)
                 changed = True
         if changed:
-            if "gated" in status or "listening" in status:
+            if {"gated", "listening", "ptt_down", "ptt_assigning", "ptt_key"} & status.keys():
                 self.send_state()      # the app shows these too
             self.on_change()
 
@@ -869,11 +894,22 @@ class Engine:
                         self.gate_name = str(command.get("gateName") or "")[:80] \
                             if self.gate_app else ""
                         self.on_settings()
+                    if command.get("pttAssign"):
+                        self.assign_ptt_key()
+                    if "thresholdDb" in command:
+                        try:
+                            self.threshold_db = min(max(float(command["thresholdDb"]), -80.0), -5.0)
+                            self.on_settings()
+                        except (TypeError, ValueError):
+                            pass
                     if "mute" in command:
                         self.muted = bool(command["mute"])
-                    options = [key for key in ("aec", "ns", "gate", "listen") if key in command]
+                    options = [key for key in ("aec", "ns", "gate", "listen", "ptt", "threshold")
+                               if key in command]
                     for key in options:
                         setattr(self, key, bool(command[key]))
+                    if command.get("ptt") and not self.ptt_key:
+                        self.assign_ptt_key()     # no key yet: the next one pressed
                     if options:
                         self.on_settings()
                     self.send_state()
@@ -976,6 +1012,55 @@ class Engine:
                 if running:
                     running.stop()
 
+    def assign_ptt_key(self):
+        """The next key or mouse button pressed on this PC becomes the
+        push-to-talk key (Esc cancels; left and right click are ignored, they
+        press the button that started this)."""
+        self._set(ptt_assigning=True)
+
+    def ptt_key_name(self):
+        return key_name(self.ptt_key) if self.ptt_key else ""
+
+    def _ptt_loop(self):
+        """Watches the push-to-talk key. GetAsyncKeyState reads the key
+        wherever the focus is, a game included, and needs no hook."""
+        user32 = ctypes.windll.user32
+        user32.GetAsyncKeyState.restype = ctypes.c_short
+
+        def pressed(vk):
+            return user32.GetAsyncKeyState(vk) & 0x8000 != 0
+
+        candidates = [vk for vk in range(3, 255) if vk not in (0x1B,)]
+        assign_started = None
+        held_before = set()
+        while self.running:
+            now = time.monotonic()
+            if self.ptt_assigning:
+                if assign_started is None:
+                    assign_started = now
+                    held_before = {vk for vk in candidates if pressed(vk)}
+                if pressed(0x1B) or now - assign_started > 15:
+                    assign_started = None
+                    self._set(ptt_assigning=False)       # Esc or no key: keep the old one
+                    continue
+                held_before &= {vk for vk in candidates if pressed(vk)}
+                new = [vk for vk in candidates if vk not in held_before and pressed(vk)
+                       # generic Shift/Ctrl/Alt also light up with the left/right ones
+                       and vk not in (0x10, 0x11, 0x12)]
+                if new:
+                    assign_started = None
+                    log.info("push-to-talk key: %s", key_name(new[0]))
+                    self._set(ptt_key=new[0], ptt_assigning=False, ptt=True)
+                    self.on_settings()
+                time.sleep(0.01)
+                continue
+            down = bool(self.ptt and self.ptt_key and pressed(self.ptt_key))
+            if down:
+                self._ptt_until = now + PTT_TAIL
+            if down != self.ptt_down:
+                self._set(ptt_down=down)
+            time.sleep(0.01)
+
     def _paused(self, now, last_loud):
         """Pause mode is holding the microphone right now. The PC speakers
         get GATE_HOLD for the room's echo; the phone's speaker ends sooner,
@@ -1009,11 +1094,22 @@ class Engine:
                                      "gate": self.gate, "gated": self.gated,
                                      "listen": self.listen, "app": self.listen_name,
                                      "listening": self.listening,
-                                     "gateApp": self.gate_name or self.gate_app})
+                                     "gateApp": self.gate_name or self.gate_app,
+                                     "ptt": self.ptt, "pttKey": self.ptt_key_name(),
+                                     "pttDown": self.ptt_down,
+                                     "pttAssigning": self.ptt_assigning,
+                                     "threshold": self.threshold,
+                                     "thresholdDb": round(self.threshold_db)})
             level = round(self.level, 2)
-            if level != sent_level and self._app_sock:
-                sent_level = level
-                self._send_app("L", {"l": level})
+            # The voice's loudness too while the threshold is on: the slider
+            # shows it, so the threshold can be set by ear and eye.
+            heard = round(max(self.input_db, -90.0)) if self.threshold else None
+            if (level, heard) != sent_level and self._app_sock:
+                sent_level = (level, heard)
+                frame = {"l": level}
+                if heard is not None:
+                    frame["in"] = heard
+                self._send_app("L", frame)
 
     def _sleep(self, seconds):
         end = time.monotonic() + seconds
@@ -1127,6 +1223,7 @@ class Engine:
         jitter = 0.0                     # longest recent gap between microphone packets, s
         last_check = last_mic = last_loud = float("-inf")
         gate_cause, pause_started, voice_held = "", None, 0   # pause-mode log
+        thr_until = 0.0                                       # threshold gate open until
 
         def close(*streams):
             for stream in streams:
@@ -1290,7 +1387,21 @@ class Engine:
                     log.info("pause %.1f s by %s; voice held back %.1f s",
                              now - pause_started, gate_cause, voice_held * FRAME / RATE)
                     pause_started = None
-                out = silence if self.muted or paused else passed
+                # Push to talk: open while the key is held. The output runs
+                # ~0.1 s behind the microphone, so the first word is in, and a
+                # short tail keeps the last one.
+                held_back = self.ptt and now >= self._ptt_until
+                # Threshold: measured before the speech filter's delay, so it
+                # opens just in time; it holds through the gaps between words.
+                block_db = 10.0 * math.log10(float(np.mean(clean.astype(np.float64) ** 2))
+                                             / 32768.0 ** 2 + 1e-12)
+                self.input_db = block_db if block_db > self.input_db \
+                    else max(block_db, self.input_db - 1.5)
+                if block_db > self.threshold_db:
+                    thr_until = now + THRESHOLD_HOLD
+                if self.threshold and now >= thr_until:
+                    held_back = True
+                out = silence if self.muted or paused or held_back else passed
                 self._diag.append((voice, played, out))
                 self._recent.append((voice, played, out))
 

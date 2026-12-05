@@ -100,6 +100,7 @@ public class MicService extends Service {
     static volatile MicService instance;
     static volatile Listener listener;
     static volatile Runnable levelListener;   // wakes the button animation
+    static volatile Runnable inputListener;   // moves the threshold slider's meter
 
     // State shown by the activity.
     volatile boolean connected;       // an allowed computer is receiving audio
@@ -116,6 +117,13 @@ public class MicService extends Service {
     volatile String listenApp = "";   // ...that program's name
     volatile boolean listening;       // ...and it is being sent now
     volatile String gateApp = "";     // pause only while this program plays ("" = any sound)
+    volatile boolean ptt;             // push to talk on the PC: heard only while a key is held
+    volatile String pttKey = "";      // ...that key's name
+    volatile boolean pttDown;         // ...held right now
+    volatile boolean pttAssigning;    // the PC waits for the key to use
+    volatile boolean threshold;       // quieter than thresholdDb is not sent on
+    volatile int thresholdDb = -40;
+    volatile int inputDb = -90;       // the voice's loudness on the PC, while the threshold is on
     volatile String headphones;       // name of the connected headphones, or null
     volatile boolean speakerMode;     // ...none: the program plays on this phone's speaker
     volatile org.json.JSONArray apps; // programs with sound on the PC ('G'), when asked
@@ -403,6 +411,13 @@ public class MicService extends Service {
                         // Loudness of the voice after the PC has removed the
                         // speakers' sound: this is what the button animates to.
                         level = (float) json.optDouble("l", 0.0);
+                        if (json.has("in")) {
+                            inputDb = json.optInt("in", inputDb);
+                            Runnable input = inputListener;
+                            if (input != null) {
+                                input.run();
+                            }
+                        }
                         Runnable wake = levelListener;
                         if (wake != null) {
                             wake.run();
@@ -417,6 +432,12 @@ public class MicService extends Service {
                         listenApp = json.optString("app", listenApp);
                         listening = json.optBoolean("listening", listening);
                         gateApp = json.optString("gateApp", gateApp);
+                        ptt = json.optBoolean("ptt", ptt);
+                        pttKey = json.optString("pttKey", pttKey);
+                        pttDown = json.optBoolean("pttDown", pttDown);
+                        pttAssigning = json.optBoolean("pttAssigning", pttAssigning);
+                        threshold = json.optBoolean("threshold", threshold);
+                        thresholdDb = json.optInt("thresholdDb", thresholdDb);
                         updateRoute();
                         changed();
                     }
@@ -668,6 +689,10 @@ public class MicService extends Service {
             gate = value;
         } else if ("listen".equals(name)) {
             listen = value;
+        } else if ("ptt".equals(name)) {
+            ptt = value;
+        } else if ("threshold".equals(name)) {
+            threshold = value;
         }
         request(name, value);
     }
@@ -842,6 +867,25 @@ public class MicService extends Service {
     }
 
     /** "Pause the microphone only while this PC program plays"; "" = any sound. */
+    /** The next key pressed on the PC becomes the push-to-talk key. */
+    void assignPttKey() {
+        pttAssigning = true;
+        try {
+            command(new JSONObject().put("pttAssign", true));
+        } catch (org.json.JSONException ignored) {
+            // plain values
+        }
+    }
+
+    void setThresholdDb(int db) {
+        thresholdDb = db;
+        try {
+            command(new JSONObject().put("thresholdDb", db));
+        } catch (org.json.JSONException ignored) {
+            // plain values
+        }
+    }
+
     void chooseGateApp(String exe, String name) {
         gateApp = name;
         try {

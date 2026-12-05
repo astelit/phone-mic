@@ -115,6 +115,13 @@ class State:
             # Pause only while this program plays ("" = any sound of the speakers).
             "gateApp": engine.gate_app,
             "gateName": engine.gate_name,
+            # Push to talk, and the loudness threshold.
+            "ptt": engine.ptt,
+            "pttKey": engine.ptt_key_name(),
+            "pttDown": engine.ptt_down,
+            "pttAssigning": engine.ptt_assigning,
+            "threshold": engine.threshold,
+            "thresholdDb": round(engine.threshold_db),
             "link": engine.link,
             "pairing": engine.pairing,
             "phoneName": engine.phone_name,
@@ -143,6 +150,9 @@ class State:
                        "listen": self.engine.listen, "listen_app": self.engine.listen_app,
                        "listen_name": self.engine.listen_name,
                        "gate_app": self.engine.gate_app, "gate_name": self.engine.gate_name,
+                       "ptt": self.engine.ptt, "ptt_key": self.engine.ptt_key,
+                       "threshold": self.engine.threshold,
+                       "threshold_db": self.engine.threshold_db,
                        "pc_id": self.engine.pc_id, "keys": self.engine.keys}, f)
 
 
@@ -229,6 +239,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             while state.running and not _stop.is_set():
                 level = round(state.engine.level, 2)
+                # With the threshold on, also the voice's loudness in dBFS:
+                # the slider shows it.
+                if state.engine.threshold:
+                    level = f"{level} {round(max(state.engine.input_db, -90.0))}"
                 now = time.monotonic()
                 if level != last:
                     self.wfile.write(f"data: {level}\n\n".encode())
@@ -289,6 +303,37 @@ class Handler(BaseHTTPRequestHandler):
                 engine.listen_name = str(request.get("name") or "")[:80]
             if "on" in request:
                 engine.listen = bool(request["on"])
+            state.save()
+        elif self.path == "/api/ptt":
+            # {"on": bool} and/or {"assign": true}: the next key pressed
+            try:
+                request = json.loads(body)
+            except ValueError:
+                request = None
+            if not isinstance(request, dict):
+                return self.send_json({"error": "bad request"}, 400)
+            if "on" in request:
+                engine.ptt = bool(request["on"])
+            if request.get("assign") or (engine.ptt and not engine.ptt_key):
+                engine.assign_ptt_key()
+            engine.send_state()
+            state.save()
+        elif self.path == "/api/threshold":
+            # {"on": bool} and/or {"db": -40}
+            try:
+                request = json.loads(body)
+            except ValueError:
+                request = None
+            if not isinstance(request, dict):
+                return self.send_json({"error": "bad request"}, 400)
+            if "on" in request:
+                engine.threshold = bool(request["on"])
+            if "db" in request:
+                try:
+                    engine.threshold_db = min(max(float(request["db"]), -80.0), -5.0)
+                except (TypeError, ValueError):
+                    return self.send_json({"error": "bad request"}, 400)
+            engine.send_state()
             state.save()
         elif self.path == "/api/gate-app":
             # {"app": "claude.exe", "name": "Claude"}; "" = any sound of the speakers
@@ -499,6 +544,15 @@ def main():
     if valid_app(saved.get("listen_app")):
         engine.listen_app = saved["listen_app"]
         engine.listen_name = str(saved.get("listen_name", ""))[:80]
+    key = saved.get("ptt_key")
+    if isinstance(key, int) and 3 <= key <= 254:
+        engine.ptt_key = key
+        engine.ptt = bool(saved.get("ptt", False))
+    engine.threshold = bool(saved.get("threshold", False))
+    try:
+        engine.threshold_db = min(max(float(saved.get("threshold_db", -40.0)), -80.0), -5.0)
+    except (TypeError, ValueError):
+        pass
     if valid_app(saved.get("gate_app")):
         engine.gate_app = saved["gate_app"]
         engine.gate_name = str(saved.get("gate_name", ""))[:80]
