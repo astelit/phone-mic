@@ -1,6 +1,6 @@
 # Phone Mic
 
-[Русский](README.md) | **English** | [Українська](README.uk.md)
+**English** | [Українська](README.uk.md) | [Русский](README.ru.md)
 
 Turns an Android phone into a microphone for a Windows computer. It works over
 Wi-Fi, and over a cable when Wi-Fi does not suit.
@@ -64,8 +64,8 @@ You need Windows 10/11 and Python 3.11 or newer (https://www.python.org).
    .venv\Scripts\python install.py
    ```
 
-   "Микрофон телефона" (Phone Mic) appears on the desktop and in the Start
-   menu. You can pin it to the taskbar like any program.
+   "Phone Mic" appears on the desktop and in the Start menu, named in the
+   language of your Windows. You can pin it to the taskbar like any program.
 
 ## Connecting
 
@@ -74,7 +74,7 @@ You need Windows 10/11 and Python 3.11 or newer (https://www.python.org).
 The phone and the computer must be in the same home network. The computer may
 be wired to the router and the phone on Wi-Fi, as long as it is one router.
 
-1. Start "Микрофон телефона" on the computer.
+1. Start "Phone Mic" on the computer.
 2. Open the app on the phone.
 3. The first time, the phone asks whether this computer may connect. Tap
    "Разрешить" (Allow). After that everything connects by itself.
@@ -129,6 +129,11 @@ way you can talk to a voice assistant with the phone in front of you.
   The key overrides the pause.
 - **Порог микрофона** (microphone threshold). Anything quieter than the chosen
   level is not sent.
+
+- **Sound off** (the speaker icon next to the microphone in the phone app). One
+  tap silences the chosen program on the computer, or the whole computer if no
+  program is chosen, together with the microphone. Turning the microphone back
+  on brings the sound back.
 
 Every switch is both in the panel on the computer and in the phone app.
 
