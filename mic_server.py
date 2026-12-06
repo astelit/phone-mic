@@ -415,6 +415,34 @@ def find_panel_window():
     return found[0] if found else None
 
 
+def keep_panel_icon():
+    """Gives the panel window the program's own icon. Edge makes the window's
+    icon from the page's favicon and scales it badly: ragged in the taskbar.
+    The .ico has every size drawn properly, so it is set on the window itself,
+    and again after Edge replaces it (a reload, a new window)."""
+    user32 = ctypes.windll.user32
+    user32.LoadImageW.restype = ctypes.c_void_p
+    user32.LoadImageW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint,
+                                  ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    user32.SendMessageTimeoutW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p,
+                                           ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint,
+                                           ctypes.c_void_p]
+    path = os.path.join(HERE, "app.ico")
+    # IMAGE_ICON, LR_LOADFROMFILE; kept for the life of the program
+    icons = [(kind, user32.LoadImageW(None, path, 1, size, size, 0x10))
+             for kind, size in ((1, 64), (0, 32))]          # ICON_BIG, ICON_SMALL
+    if not all(icon for _, icon in icons):
+        log.warning("cannot load %s for the panel window", path)
+        return
+    while not _stop.is_set():
+        hwnd = find_panel_window()
+        if hwnd:
+            for kind, icon in icons:
+                # WM_SETICON; a timeout, so a busy window cannot hold us up
+                user32.SendMessageTimeoutW(hwnd, 0x0080, kind, icon, 0x0002, 500, None)
+        _stop.wait(2.0)
+
+
 def focus_window(hwnd):
     user32 = ctypes.windll.user32
     for name in ("IsIconic", "ShowWindow", "SetForegroundWindow", "BringWindowToTop"):
@@ -582,6 +610,7 @@ def main():
         log.info("started without scrcpy: Wi-Fi only")
     engine.start()
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=keep_panel_icon, daemon=True).start()
     if "--no-window" not in sys.argv:
         open_pc_window()
     try:
