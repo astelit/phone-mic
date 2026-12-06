@@ -132,7 +132,7 @@ def register():
             "DisplayName": NAME,
             "DisplayIcon": ICON,
             "Publisher": "Phone Mic",
-            "DisplayVersion": "1.1",
+            "DisplayVersion": "1.2",
             "InstallLocation": HERE,
             "UninstallString": f'"{python}" "{os.path.abspath(__file__)}" --remove',
         }
