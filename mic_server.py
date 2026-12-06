@@ -120,6 +120,7 @@ class State:
             "pttKey": engine.ptt_key_name(),
             "pttDown": engine.ptt_down,
             "pttAssigning": engine.ptt_assigning,
+            "soundMuted": engine.sound_muted,
             "threshold": engine.threshold,
             "thresholdDb": round(engine.threshold_db),
             "link": engine.link,
@@ -153,6 +154,9 @@ class State:
                        "ptt": self.engine.ptt, "ptt_key": self.engine.ptt_key,
                        "threshold": self.engine.threshold,
                        "threshold_db": self.engine.threshold_db,
+                       # What "sound off" has muted: undone at the next start
+                       # if this run does not get to undo it itself.
+                       "sound_applied": self.engine.sound_applied,
                        "pc_id": self.engine.pc_id, "keys": self.engine.keys}, f)
 
 
@@ -304,6 +308,12 @@ class Handler(BaseHTTPRequestHandler):
             if "on" in request:
                 engine.listen = bool(request["on"])
             state.save()
+        elif self.path == "/api/sound":
+            # {"on": bool}: false mutes the chosen program (or the whole PC) and the mic
+            value = flag("on")
+            if value is None:
+                return self.send_json({"error": "bad request"}, 400)
+            engine.set_sound_muted(not value)
         elif self.path == "/api/ptt":
             # {"on": bool} and/or {"assign": true}: the next key pressed
             try:
@@ -544,6 +554,9 @@ def main():
     if valid_app(saved.get("listen_app")):
         engine.listen_app = saved["listen_app"]
         engine.listen_name = str(saved.get("listen_name", ""))[:80]
+    left = saved.get("sound_applied")
+    if left == "" or valid_app(left):
+        engine.sound_leftover = left
     key = saved.get("ptt_key")
     if isinstance(key, int) and 3 <= key <= 254:
         engine.ptt_key = key

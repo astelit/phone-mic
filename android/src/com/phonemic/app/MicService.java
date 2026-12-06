@@ -121,6 +121,7 @@ public class MicService extends Service {
     volatile String pttKey = "";      // ...that key's name
     volatile boolean pttDown;         // ...held right now
     volatile boolean pttAssigning;    // the PC waits for the key to use
+    volatile boolean soundMuted;      // the PC program's (or the PC's) sound is switched off
     volatile boolean threshold;       // quieter than thresholdDb is not sent on
     volatile int thresholdDb = -40;
     volatile int inputDb = -90;       // the voice's loudness on the PC, while the threshold is on
@@ -436,6 +437,7 @@ public class MicService extends Service {
                         pttKey = json.optString("pttKey", pttKey);
                         pttDown = json.optBoolean("pttDown", pttDown);
                         pttAssigning = json.optBoolean("pttAssigning", pttAssigning);
+                        soundMuted = json.optBoolean("soundMuted", false);
                         threshold = json.optBoolean("threshold", threshold);
                         thresholdDb = json.optInt("thresholdDb", thresholdDb);
                         updateRoute();
@@ -938,10 +940,11 @@ public class MicService extends Service {
 
     /** "Play this PC program in my headphones." */
     void chooseApp(String exe, String name) {
+        boolean chosen = !exe.isEmpty();      // "" = no program: nothing to play here
         listenApp = name;
-        listen = true;
+        listen = chosen;
         try {
-            command(new JSONObject().put("app", exe).put("name", name).put("listen", true));
+            command(new JSONObject().put("app", exe).put("name", name).put("listen", chosen));
         } catch (org.json.JSONException ignored) {
             // plain strings
         }
@@ -949,6 +952,18 @@ public class MicService extends Service {
 
     /** "Pause the microphone only while this PC program plays"; "" = any sound. */
     /** The next key pressed on the PC becomes the push-to-talk key. */
+    /**
+     * The "sound" button. Off: the chosen PC program (the whole PC with none
+     * chosen) goes silent, and the microphone with it. On: both come back.
+     */
+    void setSound(boolean on) {
+        soundMuted = !on;
+        if (!on) {
+            muted = true;
+        }
+        request("sound", on);
+    }
+
     /** The mic button is held during a pause: talk over the program meanwhile. */
     void setTalk(boolean talk) {
         if (talk) {

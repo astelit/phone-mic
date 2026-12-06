@@ -227,6 +227,49 @@ def _set_volume(volume, value):
     _call(volume, 3, [ctypes.c_float, ctypes.c_void_p], value, None)
 
 
+IID_IAudioEndpointVolume = _guid("{5CDF2C82-841E-4546-9722-0CF74078229A}")
+
+
+def mute_app(exe, mute):
+    """Mutes or unmutes every sound session of a program. Windows applies it
+    before the capture point, so the phone goes silent with the speakers.
+    Returns how many sessions were set."""
+    _com_init()
+    procs = _processes()
+    count = 0
+    for pid, _, volume in _sessions():
+        try:
+            if pid in procs and procs[_root(pid, procs)][1] == exe:
+                _call(volume, 5, [ctypes.c_int, ctypes.c_void_p], int(mute), None)   # SetMute
+                count += 1
+        except OSError:
+            pass
+        finally:
+            _release(volume)
+    return count
+
+
+def mute_speakers(mute):
+    """Mutes or unmutes the default playback device: all of the PC's sound."""
+    _com_init()
+    cable, default, _ = find_devices()
+    _release(cable)
+    if not default:
+        return False
+    endpoint = ctypes.c_void_p()
+    try:
+        _call(default, 3, [ctypes.POINTER(GUID), ctypes.c_ulong, ctypes.c_void_p, PVOID],
+              ctypes.byref(IID_IAudioEndpointVolume), 23, None, ctypes.byref(endpoint))
+        _call(endpoint, 14, [ctypes.c_int, ctypes.c_void_p], int(mute), None)        # SetMute
+        return True
+    except OSError as exc:
+        log.warning("cannot %s the speakers: %s", "mute" if mute else "unmute", exc)
+        return False
+    finally:
+        _release(endpoint)
+        _release(default)
+
+
 def list_apps():
     """Programs that have a sound session on the speakers, playing first:
     [{"exe": "chrome.exe", "name": "Google Chrome", "playing": True}]."""

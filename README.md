@@ -1,50 +1,56 @@
-# Микрофон телефона
+# Phone Mic
 
-**Русский** | [English](README.en.md) | [Українська](README.uk.md)
+[Русский](README.md) | **English** | [Українська](README.uk.md)
 
-Превращает Android-телефон в микрофон для компьютера с Windows. Работает по Wi-Fi,
-а если Wi-Fi не подходит - по кабелю.
+Turns an Android phone into a microphone for a Windows computer. It works over
+Wi-Fi, and over a cable when Wi-Fi does not suit.
 
-Главная фишка: звук из колонок компьютера в микрофон не попадает. Играет музыка,
-идёт видео, говорит голосовой ассистент - вас слышно, а колонки нет. Даже если
-говорить прямо поверх них. Этим занимается маленькая нейросеть, она работает
-прямо на компьютере, без интернета.
+The main feature: the sound of the computer's speakers does not get into the
+microphone. Music is playing, a video is running, a voice assistant is talking -
+you are heard and the speakers are not, even when you talk right over them. A
+small neural network does this. It runs on the computer itself, with no
+internet.
 
-Что умеет:
+What it does:
 
-- в системе появляется микрофон **CABLE Output**, его можно выбрать в Discord,
-  играх, OBS, голосовых ассистентах и где угодно ещё;
-- на компьютере есть пульт, на телефоне кнопка: включить/выключить микрофон,
-  эхоподавление, шумоподавление (пропускает только голос) и "паузу, пока звучит
-  программа";
-- звук одной программы с компьютера можно слушать в наушниках или в динамике
-  телефона;
-- "говорить по клавише" и порог громкости микрофона;
-- никаких облаков и аккаунтов, всё остаётся у вас дома.
+- a microphone called **CABLE Output** appears in the system; you can choose it
+  in Discord, games, OBS, voice assistants and anywhere else;
+- there is a control panel on the computer and a button on the phone: turn the
+  microphone on and off, echo cancellation, noise suppression (lets only a voice
+  through) and "pause while a program plays";
+- the sound of one program on the computer can play in the phone's headphones
+  or on the phone's speaker;
+- push to talk and a loudness threshold for the microphone;
+- no clouds and no accounts, everything stays at home.
 
-## Установить приложение на телефон
+The panel and the phone app are in Russian for now. This page gives the Russian
+names of the switches next to their English meaning.
 
-Наведите камеру телефона на код и скачайте приложение:
+## Install the app on the phone
 
-<img src="qr-apk.svg" width="200" alt="QR-код: скачать PhoneMic.apk">
+Point the phone's camera at the code and download the app:
 
-Или просто скачайте **PhoneMic.apk** на странице
-[Releases](https://github.com/astelit/phone-mic/releases/latest). При первой установке
-телефон спросит разрешение ставить приложения из браузера - разрешите.
+<img src="qr-apk.svg" width="200" alt="QR code: download PhoneMic.apk">
 
-Тот же QR-код показывается в программе на компьютере, пока телефон не найден.
+Or download **PhoneMic.apk** from the
+[Releases](https://github.com/astelit/phone-mic/releases/latest) page. On the
+first install the phone asks for permission to install apps from the browser -
+allow it.
 
-Нужен Android 8 или новее.
+The same QR code is shown in the program on the computer until the phone is
+found.
 
-## Установить программу на компьютер
+Android 8 or newer is needed.
 
-Понадобится Windows 10/11 и Python 3.11 или новее (https://www.python.org).
+## Install the program on the computer
 
-1. Поставьте **VB-CABLE** (бесплатный виртуальный кабель): https://vb-audio.com/Cable/
-   После установки перезагрузите компьютер.
-2. Скачайте этот репозиторий: зелёная кнопка Code, потом Download ZIP. Распакуйте,
-   например, в `C:\PhoneMic`.
-3. Откройте PowerShell в этой папке и выполните по очереди:
+You need Windows 10/11 and Python 3.11 or newer (https://www.python.org).
+
+1. Install **VB-CABLE** (a free virtual cable): https://vb-audio.com/Cable/
+   Restart the computer after installing it.
+2. Download this repository: the green Code button, then Download ZIP. Unpack
+   it, for example, to `C:\PhoneMic`.
+3. Open PowerShell in that folder and run these one after another:
 
    ```powershell
    py -m venv .venv
@@ -58,101 +64,108 @@
    .venv\Scripts\python install.py
    ```
 
-   На рабочем столе и в "Пуске" появится "Микрофон телефона". Его можно закрепить
-   на панели задач, как обычную программу.
+   "Микрофон телефона" (Phone Mic) appears on the desktop and in the Start
+   menu. You can pin it to the taskbar like any program.
 
-## Подключение
+## Connecting
 
-### По Wi-Fi (основной способ)
+### Over Wi-Fi (the main way)
 
-Телефон и компьютер должны быть в одной домашней сети. Компьютер может быть
-подключён к роутеру кабелем, а телефон по Wi-Fi - главное, чтобы роутер был один.
+The phone and the computer must be in the same home network. The computer may
+be wired to the router and the phone on Wi-Fi, as long as it is one router.
 
-1. Запустите "Микрофон телефона" на компьютере.
-2. Откройте приложение на телефоне.
-3. В первый раз телефон спросит, можно ли подключиться к этому компьютеру. Нажмите
-   "Разрешить". Дальше всё будет подключаться само.
+1. Start "Микрофон телефона" on the computer.
+2. Open the app on the phone.
+3. The first time, the phone asks whether this computer may connect. Tap
+   "Разрешить" (Allow). After that everything connects by itself.
 
-Звук идёт без сжатия, так что по Wi-Fi качество то же самое, что и по кабелю.
+The sound is not compressed, so the quality over Wi-Fi is the same as over the
+cable.
 
-### По кабелю (если Wi-Fi не подходит)
+### Over a cable (when Wi-Fi does not suit)
 
-Например, телефон и компьютер в разных сетях или Wi-Fi слабый.
+For example, the phone and the computer are in different networks, or the Wi-Fi
+is weak.
 
-1. Включите на телефоне режим разработчика и **Отладку по USB**. Обычно это:
-   Настройки -> О телефоне -> семь раз нажать на "Номер сборки", потом
-   Настройки -> Для разработчиков -> Отладка по USB.
-2. Поставьте **scrcpy**, из него программа берёт `adb`:
+1. Turn on developer mode and **USB debugging** on the phone. Usually:
+   Settings -> About phone -> tap "Build number" seven times, then
+   Settings -> Developer options -> USB debugging.
+2. Install **scrcpy**; the program takes `adb` from it:
 
    ```powershell
    winget install Genymobile.scrcpy
    ```
 
-3. Подключите кабель и на телефоне разрешите отладку для этого компьютера.
+3. Plug in the cable and allow debugging for this computer on the phone.
 
-Дальше программа сама откроет приложение на телефоне и сама его подключит.
+The program then opens the app on the phone and connects it by itself.
 
-## Звук программы в наушники телефона
+## A program's sound on the phone
 
-Можно отправить звук одной программы с компьютера (голосовой ассистент,
-Discord, браузер) в наушники, подключённые к телефону. Микрофон при этом
-остаётся телефонный, а игра и музыка продолжают играть на колонках.
+You can send the sound of one program on the computer (a voice assistant,
+Discord, a browser) to headphones connected to the phone. The microphone is
+still the phone's, and the game and music keep playing on the speakers.
 
-1. Подключите к телефону наушники (Bluetooth или проводные).
-2. В пульте на компьютере или в приложении на телефоне включите "Звук программы
-   в наушники" и выберите программу.
+1. Connect headphones to the phone (Bluetooth or wired).
+2. In the panel on the computer or in the phone app turn on "Звук компьютера в
+   наушники" (computer sound to headphones) and choose the program.
 
-Пока звук идёт в наушники, на колонках эта программа почти беззвучна. Сняли
-наушники - она сама вернётся на колонки. Наушники остаются в хорошем режиме
-(стерео, как музыка), задержка примерно 0,2-0,3 секунды. Нужна Windows 10
-версии 2004 или новее.
+While the sound goes to the headphones, that program is almost silent on the
+speakers. Take the headphones off and it returns to the speakers by itself. The
+headphones stay in their good mode (stereo, like music); the delay is about
+0.2-0.3 seconds. Windows 10 version 2004 or newer is needed.
 
-Без наушников та же программа играет в динамике телефона, как при разговоре по
-громкой связи: телефон сам убирает свой динамик из микрофона. Так можно
-разговаривать с голосовым ассистентом, держа телефон перед собой.
+Without headphones the same program plays on the phone's speaker, like a
+speakerphone call: the phone takes its own speaker out of the microphone. This
+way you can talk to a voice assistant with the phone in front of you.
 
-## Пауза, клавиша и порог
+## Pause, push to talk and threshold
 
-- **Пауза, пока звучит программа.** Микрофон молчит, пока звучат колонки. Можно
-  выбрать одну программу, тогда музыка в игре паузу не включает, а голос
-  ассистента включает.
-- **Говорить по клавише.** Микрофон слышно, только пока на компьютере нажата
-  выбранная клавиша или кнопка мыши. Работает и в играх. Клавиша сильнее паузы.
-- **Порог микрофона.** Всё, что тише выбранного уровня, не передаётся.
+- **Пауза, пока звучит программа** (pause while a program plays). The microphone
+  is silent while the speakers play. You can choose one program: then game music
+  does not pause the microphone, and the assistant's voice does.
+- **Говорить по клавише** (push to talk). The microphone is heard only while a
+  chosen key or mouse button is held on the computer. It works in games too.
+  The key overrides the pause.
+- **Порог микрофона** (microphone threshold). Anything quieter than the chosen
+  level is not sent.
 
-Все переключатели есть и в пульте на компьютере, и в приложении на телефоне.
+Every switch is both in the panel on the computer and in the phone app.
 
-## Безопасность
+## Security
 
-- Пульт открывается только на этом компьютере, другие устройства в сети и сайты в
-  браузере к нему доступа не имеют.
-- Подключение как у Bluetooth-наушников: телефон один раз выдаёт ключ компьютеру,
-  которому вы разрешили. Потом компьютер подтверждает, что знает ключ, а сам ключ
-  по сети больше не ходит. Чужой компьютер к вашему телефону не подключится.
-- **Звук по Wi-Fi не шифруется.** Дома это не страшно, а в чужой сети (кафе,
-  общежитие, офис) лучше подключаться кабелем.
-- В интернет ничего не отправляется. Записи звука для проверки создаются только
-  если вы сами их включите, и лежат в папке `recordings`.
+- The panel opens only on this computer; other devices in the network and
+  websites in the browser have no access to it.
+- Pairing works like Bluetooth headphones: the phone gives a key once to the
+  computer you allowed. Later the computer proves it knows the key, and the key
+  itself no longer travels over the network. Someone else's computer cannot
+  connect to your phone.
+- **Sound over Wi-Fi is not encrypted.** At home this is fine; in someone
+  else's network (a cafe, a dormitory, an office) connect with the cable.
+- Nothing is sent to the internet. Test recordings are made only if you turn
+  them on yourself, and they stay in the `recordings` folder.
 
-## Как это устроено
+## How it works
 
-Телефон шлёт звук с микрофона на компьютер (48 кГц, без сжатия). Программа на
-компьютере одновременно слушает, что играют колонки, и вычитает это из микрофона:
+The phone sends the microphone's sound to the computer (48 kHz, uncompressed).
+The program on the computer listens to what the speakers play at the same time
+and subtracts it from the microphone:
 
-1. **DTLN-aec** - небольшая нейросеть для подавления эха (MIT, Университет
-   Ольденбурга). Запускается на чистом numpy (`tflite_numpy.py`), без TensorFlow и
-   без сторонних .dll, поэтому Windows её не блокирует;
-2. остатки эха и шум добирает спектральный фильтр (`aec.py`);
-3. режим "только голос" глушит всё, что не похоже на речь.
+1. **DTLN-aec** - a small neural network for echo cancellation (MIT, University
+   of Oldenburg). It runs on plain numpy (`tflite_numpy.py`), without TensorFlow
+   and without third-party .dll files, so Windows does not block it;
+2. a spectral filter (`aec.py`) removes what is left of the echo and the noise;
+3. the "voice only" mode silences everything that does not sound like speech.
 
-Готовый звук уходит в VB-CABLE, а оттуда в любую программу как обычный микрофон.
+The finished sound goes to VB-CABLE, and from there to any program as an
+ordinary microphone.
 
-## Собрать приложение для телефона самому
+## Build the phone app yourself
 
-`android\build.ps1` собирает APK без Gradle. Нужны JDK 17 и Android SDK
-(platform 34, build-tools 34) в папке `android\.toolchain`.
+`android\build.ps1` builds the APK without Gradle. It needs JDK 17 and the
+Android SDK (platform 34, build-tools 34) in the `android\.toolchain` folder.
 
-## Лицензия
+## License
 
-MIT, см. [LICENSE](LICENSE). Модели DTLN-aec тоже под MIT, см.
+MIT, see [LICENSE](LICENSE). The DTLN-aec models are under MIT too, see
 [models/dtln_aec/LICENSE](models/dtln_aec/LICENSE).
