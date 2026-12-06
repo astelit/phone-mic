@@ -44,6 +44,10 @@ public class MainActivity extends Activity {
     private MicView mic;
     private boolean talking;      // the mic button is held to talk over a pause
     private IconButton soundButton;
+    private android.widget.FrameLayout micRow;
+    private int micSize;          // the mic button's full size, px
+    private boolean micShrunk;    // ...made smaller to fit the threshold slider
+    private boolean micUpright;
     private TextView title;
     private TextView hint;
     private TextView link;
@@ -238,7 +242,10 @@ public class MainActivity extends Activity {
                 : dp(Math.max(170, Math.min(330, getResources().getConfiguration().screenHeightDp - 580)));
         // Beside it, the "sound" icon: one tap silences the PC program (the
         // whole PC with none chosen) together with the microphone.
-        android.widget.FrameLayout micRow = new android.widget.FrameLayout(this);
+        micRow = new android.widget.FrameLayout(this);
+        micSize = size;
+        micShrunk = false;
+        micUpright = !landscape;
         micRow.addView(mic, new android.widget.FrameLayout.LayoutParams(size, size, Gravity.CENTER));
         soundButton = new IconButton(this, IconButton.SPEAKER);
         soundButton.setOnClickListener(v -> {
@@ -761,6 +768,17 @@ public class MainActivity extends Activity {
                     : "Микрофон слышно, только пока клавиша нажата");
             show(thresholdSwitch, service.threshold);
             thresholdView.setVisibility(service.threshold ? View.VISIBLE : View.GONE);
+            // Upright, the slider's row is taken from the mic button, so the
+            // whole screen still fits without scrolling.
+            boolean shrink = micUpright && service.threshold;
+            if (shrink != micShrunk) {
+                micShrunk = shrink;
+                int now = Math.max(dp(150), micSize - (shrink ? dp(56) : 0));
+                mic.getLayoutParams().width = now;
+                mic.getLayoutParams().height = now;
+                micRow.getLayoutParams().height = now;
+                micRow.requestLayout();
+            }
             thresholdView.invalidate();
             boolean gateChosen = service.gateApp != null && !service.gateApp.isEmpty();
             gateLabel.setText(gateChosen ? "Пауза, пока звучит программа" : "Пауза, пока звучат колонки");
