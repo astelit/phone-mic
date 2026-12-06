@@ -43,6 +43,7 @@ public class MainActivity extends Activity {
     private TextView chip;
     private MicView mic;
     private boolean talking;      // the mic button is held to talk over a pause
+    private IconButton soundButton;
     private TextView title;
     private TextView hint;
     private TextView link;
@@ -235,7 +236,25 @@ public class MainActivity extends Activity {
                 ? dp(Math.max(110, Math.min(240, getResources().getConfiguration().screenHeightDp - 170)))
                 // Upright: as big as leaves room for every switch below it.
                 : dp(Math.max(170, Math.min(330, getResources().getConfiguration().screenHeightDp - 580)));
-        root.addView(mic, new LinearLayout.LayoutParams(size, size));
+        // Beside it, the "sound" icon: one tap silences the PC program (the
+        // whole PC with none chosen) together with the microphone.
+        android.widget.FrameLayout micRow = new android.widget.FrameLayout(this);
+        micRow.addView(mic, new android.widget.FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+        soundButton = new IconButton(this, IconButton.SPEAKER);
+        soundButton.setOnClickListener(v -> {
+            MicService service = MicService.instance;
+            if (service != null && service.connected) {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                service.setSound(service.soundMuted);
+                render();
+            }
+        });
+        android.widget.FrameLayout.LayoutParams soundParams = new android.widget.FrameLayout.LayoutParams(
+                dp(48), dp(48), Gravity.END | Gravity.CENTER_VERTICAL);
+        soundParams.rightMargin = dp(landscape ? 0 : 6);
+        micRow.addView(soundButton, soundParams);
+        root.addView(micRow, new LinearLayout.LayoutParams(
+                landscape ? size + dp(120) : ViewGroup.LayoutParams.MATCH_PARENT, size));
 
         title = text(landscape ? 21 : 23, TEXT, true);
         root.addView(title, wrap(0));
@@ -450,13 +469,14 @@ public class MainActivity extends Activity {
         static final int ROTATE = 0;
         static final int POWER = 1;
         static final int SCREEN = 2;     // keep the screen on; lit while active
+        static final int SPEAKER = 3;    // the PC's sound; crossed out and red while off ("active")
         private final int kind;
         private final GradientDrawable shape = new GradientDrawable();
         boolean active;
 
         void setActive(boolean on) {
             active = on;
-            shape.setColor(on ? 0x33F59E0B : 0x14FFFFFF);
+            shape.setColor(!on ? 0x14FFFFFF : kind == SPEAKER ? 0x33F87171 : 0x33F59E0B);
             invalidate();
         }
         private final android.graphics.Paint paint = new android.graphics.Paint(
@@ -485,6 +505,33 @@ public class MainActivity extends Activity {
             if (kind == POWER) {
                 canvas.drawArc(cx - r, cy - r, cx + r, cy + r, -55, 290, false, paint);
                 canvas.drawLine(cx, cy - r * 1.2f, cx, cy - r * 0.15f, paint);
+                return;
+            }
+            if (kind == SPEAKER) {
+                // A loudspeaker with two waves; crossed out while the sound is off.
+                paint.setColor(active ? 0xFFF87171 : 0xFF93C5FD);
+                float left = cx - r * 1.05f;
+                android.graphics.Path body = new android.graphics.Path();
+                body.moveTo(left, cy - r * 0.35f);
+                body.lineTo(left + r * 0.45f, cy - r * 0.35f);
+                body.lineTo(left + r * 1.0f, cy - r * 0.85f);
+                body.lineTo(left + r * 1.0f, cy + r * 0.85f);
+                body.lineTo(left + r * 0.45f, cy + r * 0.35f);
+                body.lineTo(left, cy + r * 0.35f);
+                body.close();
+                canvas.drawPath(body, paint);
+                if (active) {
+                    float x = cx + r * 0.75f;
+                    float d = r * 0.38f;
+                    canvas.drawLine(x - d, cy - d, x + d, cy + d, paint);
+                    canvas.drawLine(x - d, cy + d, x + d, cy - d, paint);
+                } else {
+                    float a = r * 0.5f;
+                    float ox = cx + r * 0.1f;
+                    canvas.drawArc(ox - a, cy - a, ox + a, cy + a, -50, 100, false, paint);
+                    a = r * 1.0f;
+                    canvas.drawArc(ox - a, cy - a, ox + a, cy + a, -50, 100, false, paint);
+                }
                 return;
             }
             if (kind == SCREEN) {
@@ -633,8 +680,9 @@ public class MainActivity extends Activity {
             color = RED;
             off = false;
             chipText = "Звук не передаётся";
-            titleText = "Микрофон выключен";
-            hintText = "Нажмите, чтобы говорить";
+            titleText = service.soundMuted ? "Звук и микрофон выключены" : "Микрофон выключен";
+            hintText = service.soundMuted ? "Нажмите микрофон, чтобы включить и звук, и микрофон"
+                    : "Нажмите, чтобы говорить";
         } else if (talking) {
             color = GREEN;
             off = false;
@@ -674,6 +722,13 @@ public class MainActivity extends Activity {
         pairing.setVisibility(askPairing ? View.VISIBLE : View.GONE);
         mic.setState(color, live, connected && service.muted, off);
         mic.setEnabled(!off);
+        soundButton.setVisibility(connected ? View.VISIBLE : View.INVISIBLE);
+        soundButton.setActive(connected && service.soundMuted);
+        if (connected) {
+            boolean whole = service.listenApp == null || service.listenApp.isEmpty();
+            soundButton.setContentDescription(service.soundMuted ? "Включить звук"
+                    : whole ? "Выключить звук компьютера" : "Выключить звук: " + service.listenApp);
+        }
 
         options.setVisibility(connected ? View.VISIBLE : View.GONE);
         if (connected) {
@@ -762,23 +817,23 @@ public class MainActivity extends Activity {
                     .setNegativeButton("Отмена", null).show();
             return;
         }
-        dialog.setTitle("Что слушать в наушниках");
-        if (count == 0) {
-            dialog.setMessage("На компьютере сейчас нет программ со звуком. "
-                    + "Включите звук в нужной программе и попробуйте снова.");
-        } else {
-            String[] names = new String[count];
-            String[] exes = new String[count];
-            for (int i = 0; i < count; i++) {
-                org.json.JSONObject app = list.optJSONObject(i);
-                exes[i] = app == null ? "" : app.optString("exe");
-                names[i] = app == null ? "?" : app.optString("name", exes[i])
-                        + (app.optBoolean("playing") ? "  ♪" : "");
-            }
-            dialog.setItems(names, (d, which) -> service.chooseApp(
-                    exes[which], names[which].replace("  ♪", "")));
+        // The first choice: no program. The "sound" button then switches off
+        // the whole PC's sound instead of one program's.
+        String[] names = new String[count + 1];
+        String[] exes = new String[count + 1];
+        names[0] = "Ничего не выбрано";
+        exes[0] = "";
+        for (int i = 0; i < count; i++) {
+            org.json.JSONObject app = list.optJSONObject(i);
+            exes[i + 1] = app == null ? "" : app.optString("exe");
+            names[i + 1] = app == null ? "?" : app.optString("name", exes[i + 1])
+                    + (app.optBoolean("playing") ? "  ♪" : "");
         }
-        dialog.setNegativeButton("Отмена", null).show();
+        dialog.setTitle(count == 0 ? "На компьютере сейчас нет программ со звуком"
+                        : "Программа на компьютере")
+                .setItems(names, (d, which) -> service.chooseApp(
+                        exes[which], which == 0 ? "" : names[which].replace("  ♪", "")))
+                .setNegativeButton("Отмена", null).show();
     }
 
     /** What "computer sound to the headphones" is doing, in a few words. */

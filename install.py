@@ -1,6 +1,7 @@
-"""Installs "Микрофон телефона" for the current user, like a regular program:
-the icon, shortcuts on the desktop and in the Start menu, and an entry in
-"Installed apps" (Settings > Apps) that removes them again.
+"""Installs Phone Mic for the current user, like a regular program: the icon,
+shortcuts on the desktop and in the Start menu, and an entry in "Installed
+apps" (Settings > Apps) that removes them again. The shortcut is named in the
+language of this Windows: English, Ukrainian or Russian.
 
 Nothing new is executed: the shortcuts start the signed pythonw.exe of this
 folder's .venv, so Windows Smart App Control lets the program run.
@@ -8,6 +9,7 @@ folder's .venv, so Windows Smart App Control lets the program run.
     python install.py            install or update
     python install.py --remove   remove the shortcuts and the entry
 """
+import ctypes
 import os
 import subprocess
 import sys
@@ -16,7 +18,38 @@ import winreg
 from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NAME = "Микрофон телефона"
+
+# The program's name and this script's messages, by the language of Windows.
+TEXTS = {
+    "en": {"name": "Phone Mic", "desc": "A phone as a microphone for Windows",
+           "missing": "Not found: {}", "shortcut": "shortcut:",
+           "done": "done: the program is on the desktop, in the Start menu and in Windows' list of apps",
+           "removed": "removed the shortcut:",
+           "left": "The shortcuts and the entry are removed. The program itself is still in {}"},
+    "uk": {"name": "Мікрофон телефона", "desc": "Телефон як мікрофон для Windows",
+           "missing": "Не знайдено {}", "shortcut": "ярлик:",
+           "done": "готово: програма є на робочому столі, у «Пуску» та у списку застосунків Windows",
+           "removed": "видалено ярлик:",
+           "left": "Ярлики й запис видалено. Сама програма залишилася в папці {}"},
+    "ru": {"name": "Микрофон телефона", "desc": "Телефон как микрофон для Windows",
+           "missing": "Не найден {}", "shortcut": "ярлык:",
+           "done": "готово: программа есть на рабочем столе, в «Пуске» и в списке приложений Windows",
+           "removed": "удалён ярлык:",
+           "left": "Ярлыки и запись удалены. Сама программа осталась в папке {}"},
+}
+
+
+def language():
+    """"uk", "ru" or "en" (everything else), from the language Windows is shown in."""
+    try:
+        primary = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF
+    except (AttributeError, OSError):
+        return "en"
+    return {0x22: "uk", 0x19: "ru"}.get(primary, "en")
+
+
+T = TEXTS[language()]
+NAME = T["name"]
 ICON = os.path.join(HERE, "app.ico")
 PNG = os.path.join(HERE, "icon.png")
 PYTHONW = os.path.join(HERE, ".venv", "Scripts", "pythonw.exe")
@@ -68,15 +101,22 @@ def folders():
     return [line.strip() for line in out if line.strip()]
 
 
-def shortcut_paths():
-    return [os.path.join(folder, NAME + ".lnk") for folder in folders()]
+def shortcut_paths(names=(NAME,)):
+    return [os.path.join(folder, name + ".lnk") for folder in folders() for name in names]
+
+
+def other_shortcuts():
+    """Shortcuts under the name in another language: an earlier install, or
+    Windows switched to another language since."""
+    others = [texts["name"] for texts in TEXTS.values() if texts["name"] != NAME]
+    return [path for path in shortcut_paths(others) if os.path.exists(path)]
 
 
 def make_shortcut(path):
     # WScript.Shell through PowerShell; values go in as environment variables,
     # so no quoting of paths with spaces or Cyrillic is needed.
     env = dict(os.environ, LNK=path, TARGET=PYTHONW, ARGS=f'"{os.path.join(HERE, "mic_server.py")}"',
-               WORKDIR=HERE, ICON=ICON + ",0", DESC="Телефон как микрофон для Windows")
+               WORKDIR=HERE, ICON=ICON + ",0", DESC=T["desc"])
     script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK); "
               "$s.TargetPath = $env:TARGET; $s.Arguments = $env:ARGS; "
               "$s.WorkingDirectory = $env:WORKDIR; $s.IconLocation = $env:ICON; "
@@ -104,25 +144,27 @@ def register():
 
 def install():
     if not os.path.exists(PYTHONW):
-        sys.exit(f"Не найден {PYTHONW}")
+        sys.exit(T["missing"].format(PYTHONW))
     make_icons()
+    for path in other_shortcuts():
+        os.remove(path)                 # one shortcut, in the current language
     for path in shortcut_paths():
         make_shortcut(path)
-        print("ярлык:", path)
+        print(T["shortcut"], path)
     register()
-    print("готово: программа есть на рабочем столе, в «Пуске» и в списке приложений Windows")
+    print(T["done"])
 
 
 def remove():
-    for path in shortcut_paths():
+    for path in shortcut_paths() + other_shortcuts():
         if os.path.exists(path):
             os.remove(path)
-            print("удалён ярлык:", path)
+            print(T["removed"], path)
     try:
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
     except FileNotFoundError:
         pass
-    print(f"Ярлыки и запись удалены. Сама программа осталась в папке {HERE}")
+    print(T["left"].format(HERE))
 
 
 if __name__ == "__main__":

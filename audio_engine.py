@@ -609,6 +609,14 @@ class Engine:
         self.ptt_down = False    # the push-to-talk key is held right now
         self.ptt_assigning = False   # waiting for the key to use
         self._ptt_until = 0.0    # the mic stays open until then (key held, plus a tail)
+        # "Sound off": the chosen program (or, with none chosen, the whole PC)
+        # is muted, and the microphone with it. Turning the microphone back
+        # on brings the sound back. _listen_loop applies it; sound_applied is
+        # saved, so a crash cannot leave the PC muted (see sound_leftover).
+        self.sound_muted = False
+        self.sound_applied = None    # what is muted right now: None, "" = everything, or an exe
+        self.sound_leftover = None   # ...as saved by a run that did not end cleanly
+        self._mic_was_on = False     # the microphone was on when the sound went off
         self.phone_talk = False  # the mic button in the phone app is held: talk over the pause
         self._talk_until = 0.0   # ...and its tail
         self.input_db = -120.0   # loudness after echo cancellation, for the threshold slider
@@ -902,6 +910,8 @@ class Engine:
                         self.on_settings()
                     if command.get("pttAssign"):
                         self.assign_ptt_key()
+                    if "sound" in command:    # the app's "sound off" button
+                        self.set_sound_muted(not command["sound"])
                     if "talk" in command:     # the app's mic button held during a pause
                         self.phone_talk = bool(command["talk"])
                     if "note" in command:     # the phone's own audio trouble, for the log
@@ -998,8 +1008,34 @@ class Engine:
             log.warning("could not check program volumes: %s", exc)
         capture = None
         gate_capture = None
+        applied = None        # what "sound off" has muted: None, "" = everything, or an exe
+        if self.sound_leftover is not None:
+            self._mute_sound(app_audio, self.sound_leftover, False)
+            log.info("restored the sound left off by the last run")
+            self.sound_leftover = None
+            self.on_settings()
+        tick = 0
         try:
             while self.running:
+                # "Sound off". The microphone turned back on, here or on the
+                # phone, brings the sound back with it.
+                if self.sound_muted and not self.muted:
+                    self.sound_muted = False
+                    self.send_state()
+                    self.on_change()
+                target = self.listen_app if self.sound_muted else None
+                if target != applied:
+                    if applied is not None:
+                        self._mute_sound(app_audio, applied, False)
+                    if target is not None:
+                        self._mute_sound(app_audio, target, True)
+                    log.info("sound %s", "back on" if target is None
+                             else "off: " + (target or "the whole PC"))
+                    applied = self.sound_applied = target
+                    self.on_settings()
+                elif applied and tick % 4 == 0:
+                    self._mute_sound(app_audio, applied, True)   # windows it opened since
+                tick += 1
                 want = "" if self.listen_wanted() else self.listen_app
                 if capture and capture.exe != want:
                     capture.stop()
@@ -1019,9 +1055,43 @@ class Engine:
                     gate_capture = app_audio.AppCapture(gate_want, self._gate_app_sound, duck=False)
                 time.sleep(0.25)
         finally:
+            # First of all, before anything slow: never leave the PC muted.
+            if applied is not None:
+                self._mute_sound(app_audio, applied, False)
+                self.sound_applied = None
+                self.sound_muted = False
+                try:
+                    self.on_settings()
+                except OSError:
+                    pass
             for running in (capture, gate_capture):
                 if running:
                     running.stop()
+
+    def set_sound_muted(self, on):
+        """The "sound off" button. Off: the sound and the microphone go
+        silent together. On again: the sound returns, and the microphone too
+        if it was on before."""
+        on = bool(on)
+        if on == self.sound_muted:
+            return
+        if on:
+            self._mic_was_on = not self.muted
+            self.muted = True
+        elif self._mic_was_on:
+            self.muted = False
+        self.sound_muted = on
+        self.send_state()
+        self.on_change()
+
+    def _mute_sound(self, app_audio, target, mute):
+        try:
+            if target:
+                app_audio.mute_app(target, mute)
+            else:
+                app_audio.mute_speakers(mute)
+        except OSError as exc:
+            log.warning("cannot change the sound of %s: %s", target or "the PC", exc)
 
     def assign_ptt_key(self):
         """The next key or mouse button pressed on this PC becomes the
@@ -1113,6 +1183,7 @@ class Engine:
                                      "ptt": self.ptt, "pttKey": self.ptt_key_name(),
                                      "pttDown": self.ptt_down,
                                      "pttAssigning": self.ptt_assigning,
+                                     "soundMuted": self.sound_muted,
                                      "threshold": self.threshold,
                                      "thresholdDb": round(self.threshold_db)})
             level = round(self.level, 2)
