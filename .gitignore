@@ -1,0 +1,15 @@
+# Personal data: pairing keys, logs, audio recordings. Never publish these.
+settings.json
+*.log
+recordings/
+
+# Local environment and build output
+.venv/
+__pycache__/
+*.pyc
+android/.toolchain/
+android/build/
+
+# Signing keys: the APK signing key must stay private
+*.keystore
+*.jks

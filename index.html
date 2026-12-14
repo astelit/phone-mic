@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0e1116">
+<title>Микрофон телефона</title>
+<link rel="icon" type="image/png" href="/icon.png">
+<style>
+  :root {
+    --bg: #0e1116;
+    --text: #e8ecf1;
+    --dim: #8b95a3;
+    --accent: #5b6472;
+    --glow: rgba(91, 100, 114, 0);
+  }
+  body.live  { --accent: #22c55e; --glow: rgba(34, 197, 94, .35); }
+  body.muted { --accent: #ef4444; --glow: rgba(239, 68, 68, .30); }
+  body.gated { --accent: #f59e0b; --glow: rgba(245, 158, 11, .30); }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: radial-gradient(120% 80% at 50% 40%, #171c24 0%, var(--bg) 70%);
+    color: var(--text);
+    font-family: "Segoe UI", Roboto, system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: safe center;
+    gap: 20px; padding: 24px 16px 56px;
+    user-select: none; overflow-x: hidden; overflow-y: auto;
+  }
+
+  .chip {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13px; color: var(--dim);
+    padding: 6px 12px; border-radius: 999px;
+    background: rgba(255, 255, 255, .05);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); transition: background .2s; }
+  /* Two jumps per blink instead of a smooth fade: a fade redraws every frame. */
+  body.live .dot { animation: blink 1.6s step-end infinite; }
+  @keyframes blink { 50% { opacity: .35; } }
+
+  #mic {
+    position: relative;
+    width: min(62vw, 40vh, 240px); aspect-ratio: 1;
+    border-radius: 50%; border: 3px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, #141922);
+    color: var(--accent);
+    /* --lvl (0..1) is the loudness of the voice being sent; script sets it
+       every frame. Two soft rings swell with it and the button grows a little. */
+    --lvl: 0;
+    box-shadow:
+      0 0 0 calc(4px + 14px * var(--lvl)) rgba(34, 197, 94, calc(.30 * var(--lvl))),
+      0 0 0 calc(10px + 30px * var(--lvl)) rgba(34, 197, 94, calc(.16 * var(--lvl))),
+      0 18px 50px rgba(0, 0, 0, .45);
+    transform: scale(calc(1 + .05 * var(--lvl)));
+    cursor: pointer; outline: none;
+    display: grid; place-items: center;
+    transition: background .2s, border-color .2s, color .2s;
+  }
+  #mic:active { transform: scale(.95); }
+  #mic:disabled { cursor: default; opacity: .6; }
+  #mic svg { width: 46%; height: 46%; }
+  #slash { display: none; }
+  body.muted #slash { display: block; }
+
+  .label { text-align: center; }
+  #title { font-size: 26px; font-weight: 600; letter-spacing: .2px; }
+  #hint { margin-top: 6px; font-size: 14px; color: var(--dim); min-height: 20px; }
+
+  .options { display: flex; flex-direction: column; gap: 8px; width: min(100%, 320px); }
+  .opt {
+    display: flex; align-items: center; gap: 12px;
+    background: rgba(255, 255, 255, .05); border: 0; border-radius: 14px;
+    color: var(--text); font: inherit; font-size: 15px;
+    padding: 12px 16px; cursor: pointer; text-align: left;
+  }
+  .opt small { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; }
+  .switch {
+    flex: none; width: 42px; height: 24px; border-radius: 12px;
+    background: #3a4250; position: relative; transition: background .2s;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 3px; left: 3px;
+    width: 18px; height: 18px; border-radius: 50%; background: #fff;
+    transition: transform .2s;
+  }
+  .opt.on .switch { background: #3b82f6; }
+  .listen { display: flex; flex-direction: column; background: rgba(255, 255, 255, .05); border-radius: 14px; }
+  .listen .opt { background: none; }
+  #listenHint { display: none; font-size: 12.5px; line-height: 1.4; color: #fbbf24;
+                padding: 2px 14px; }
+  #listenHint.show { display: block; }
+  .appSelect {
+    margin: 0 12px 12px 70px; padding: 7px 10px; border-radius: 10px;
+    background: #1b212b; color: var(--text); border: 1px solid #2c3441;
+    font: inherit; font-size: 13px; cursor: pointer; outline: none;
+  }
+  .opt.on .switch::after { transform: translateX(18px); }
+  .subBtn { margin: -4px 12px 12px 70px; padding: 0; background: none; border: 0; text-align: left;
+            color: #93c5fd; font: inherit; font-size: 13px; cursor: pointer; }
+  .subBtn:hover { text-decoration: underline; }
+  .subBtn.waiting { color: #fbbf24; }
+  #thrRow { display: none; align-items: center; gap: 10px; margin: -2px 14px 14px 70px; }
+  #thrRow.show { display: flex; }
+  #thrTrack { position: relative; flex: 1; height: 22px; }
+  /* The voice's loudness behind the slider: green above the threshold, grey under it. */
+  #thrLevel { position: absolute; left: 0; top: 8px; height: 6px; width: 0; border-radius: 3px;
+              background: #5b6472; }
+  #thrLevel.over { background: #22c55e; }
+  #thrTrack::before { content: ''; position: absolute; left: 0; right: 0; top: 8px; height: 6px;
+                      border-radius: 3px; background: #2c3441; }
+  #thrDb { position: absolute; inset: 0; width: 100%; margin: 0; background: transparent;
+           -webkit-appearance: none; appearance: none; cursor: pointer; }
+  #thrDb::-webkit-slider-runnable-track { height: 22px; background: transparent; }
+  #thrDb::-webkit-slider-thumb { -webkit-appearance: none; width: 6px; height: 22px;
+                                 border-radius: 3px; background: #e8ecf1; }
+  #thrValue { font-size: 12.5px; color: var(--dim); min-width: 52px; text-align: right; }
+
+  #qr { display: none; align-items: center; gap: 14px; width: min(100%, 320px);
+        background: rgba(255, 255, 255, .05); border-radius: 14px; padding: 12px; }
+  body.noapp #qr { display: flex; }
+  #qr img { width: 96px; height: 96px; border-radius: 6px; flex: none; }
+  #qr div { font-size: 13px; color: var(--dim); line-height: 1.4; }
+  #qr b { display: block; color: var(--text); font-size: 15px; font-weight: 600; margin-bottom: 2px; }
+
+  /* In the flow under the switches: pinned to the window it covered the last one. */
+  #quit {
+    flex: none; margin-top: -8px;
+    background: none; border: 0; color: var(--dim);
+    font: inherit; font-size: 13px; padding: 10px 16px; cursor: pointer;
+  }
+  #quit:hover { color: var(--text); }
+</style>
+</head>
+<body class="off">
+  <div class="chip"><span class="dot"></span><span id="chip">Подключение…</span></div>
+
+  <button id="mic" disabled aria-label="Включить или выключить микрофон">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="3" width="6" height="11" rx="3"/>
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>
+      <path id="slash" d="M4 3l16 18" stroke-width="2.2"/>
+    </svg>
+  </button>
+
+  <div class="label">
+    <div id="title">&nbsp;</div>
+    <div id="hint"></div>
+  </div>
+
+  <div id="qr">
+    <img src="/qr-apk.svg" alt="QR-код для скачивания приложения">
+    <div><b>Нет приложения на телефоне?</b>Наведите камеру телефона на код и установите «Микрофон для ПК»</div>
+  </div>
+
+  <div class="options">
+    <button id="aec" class="opt" role="switch" aria-checked="false">
+      <span class="switch"></span>
+      <span>Эхоподавление<small>Убирает из микрофона звук колонок</small></span>
+    </button>
+    <button id="ns" class="opt" role="switch" aria-checked="false">
+      <span class="switch"></span>
+      <span>Шумоподавление<small>Только голос: шум, дыхание и остатки эха не проходят</small></span>
+    </button>
+    <div class="listen">
+      <button id="listen" class="opt" role="switch" aria-checked="false">
+        <span class="switch"></span>
+        <span><span id="listenTitle">Звук программы в наушники телефона</span><small id="listenNote"></small></span>
+      </button>
+      <select id="listenApp" class="appSelect" aria-label="Какую программу слушать на телефоне"></select>
+    </div>
+    <div id="listenHint"></div>
+    <div class="listen">
+      <button id="gate" class="opt" role="switch" aria-checked="false">
+        <span class="switch"></span>
+        <span><span id="gateTitle">Пауза, пока звучат колонки</span><small id="gateNote">Микрофон молчит, пока идёт звук</small></span>
+      </button>
+      <select id="gateApp" class="appSelect" aria-label="Звук какой программы ставит микрофон на паузу"></select>
+    </div>
+    <div class="listen">
+      <button id="ptt" class="opt" role="switch" aria-checked="false">
+        <span class="switch"></span>
+        <span>Говорить по клавише<small id="pttNote">Микрофон слышно, только пока клавиша нажата</small></span>
+      </button>
+      <button id="pttAssign" class="subBtn"></button>
+    </div>
+    <div class="listen">
+      <button id="threshold" class="opt" role="switch" aria-checked="false">
+        <span class="switch"></span>
+        <span>Порог микрофона<small id="thresholdNote">Голос тише порога не передаётся</small></span>
+      </button>
+      <div id="thrRow">
+        <div id="thrTrack"><div id="thrLevel"></div><input id="thrDb" type="range" min="-70" max="-10" step="1" aria-label="Порог микрофона, дБ"></div>
+        <span id="thrValue"></span>
+      </div>
+    </div>
+  </div>
+
+  <button id="quit">Завершить работу</button>
+
+<script>
+const $ = id => document.getElementById(id);
+let st = { v: -1, streaming: false, muted: false, phone: false };
+let online = false, stopped = false, pageBuild = null, missingSince = 0, lastLive = 0;
+
+function render() {
+  let cls, chip, title, hint;
+  if (online && st.streaming) lastLive = Date.now();
+  if (stopped) {
+    cls = 'off'; chip = 'Остановлено'; title = 'Микрофон остановлен';
+    hint = 'Запустите «Микрофон телефона» с рабочего стола или из меню «Пуск»';
+  } else if (!online) {
+    cls = 'off'; chip = 'Нет связи'; title = 'Нет связи с компьютером';
+    hint = 'Проверьте кабель и запустите программу';
+  } else if (st.cable === false) {
+    cls = 'off'; chip = 'Нет VB-CABLE'; title = 'Не найден VB-CABLE';
+    hint = 'Установите виртуальный кабель на компьютере';
+  } else if (st.pairing) {
+    cls = 'off'; chip = 'Запрос доступа'; title = 'Подтвердите на телефоне';
+    hint = 'В приложении на телефоне нажмите «Разрешить»';
+  } else if (!st.streaming && st.appOutdated) {
+    cls = 'off'; chip = 'Старое приложение'; title = 'Обновите приложение на телефоне';
+    hint = 'Установите новую версию «Микрофон для ПК» (PhoneMic.apk): в ней защищённое подключение';
+  } else if (!st.streaming && st.phoneStopped) {
+    cls = 'off'; chip = 'Остановлено на телефоне'; title = 'Выключено на телефоне';
+    hint = st.phone ? 'Нажмите на кнопку, и приложение на телефоне включится снова'
+                    : 'Откройте на телефоне приложение «Микрофон для ПК»';
+  } else if (!st.streaming && !st.phone && Date.now() - lastLive < 10000) {
+    // The link just dropped (cable pulled out): the program looks for the
+    // phone over Wi-Fi by itself.
+    cls = 'off'; chip = 'Переподключение…'; title = 'Переподключаюсь…';
+    hint = 'Связь сменилась, ищу телефон по Wi-Fi';
+    setTimeout(render, 10500);
+  } else if (!st.streaming) {
+    cls = 'off';
+    chip = st.phone ? 'Запуск…' : 'Телефон не найден';
+    title = st.phone ? 'Запускаю микрофон…' : 'Телефон не найден';
+    hint = st.phone ? 'Обычно это занимает пару секунд'
+                    : 'Откройте на телефоне приложение «Микрофон для ПК». Телефон должен быть в той же сети Wi-Fi или подключён кабелем';
+  } else if (st.muted) {
+    cls = 'muted'; chip = 'Звук не передаётся'; title = 'Микрофон выключен';
+    hint = 'Нажмите, чтобы говорить';
+  } else if (st.ptt && !st.gate && st.pttKey && !st.pttDown) {
+    cls = 'gated'; chip = 'По клавише';
+    title = `Удерживайте ${st.pttKey}`;
+    hint = 'Пока клавиша нажата, вас слышно';
+  } else if (st.gate && st.gated) {
+    cls = 'gated'; chip = 'Пауза';
+    title = st.gateApp ? `Звучит «${st.gateName || st.gateApp}»` : 'Звучат колонки';
+    hint = st.ptt && st.pttKey ? `Удерживайте ${st.pttKey}, чтобы перебить`
+                               : 'Микрофон включится, когда станет тихо';
+  } else {
+    cls = 'live'; chip = 'В эфире'; title = 'Вас слышно';
+    hint = 'Нажмите, чтобы выключить';
+  }
+  if (cls !== 'off') {
+    const via = { wifi: 'Wi-Fi', usb: 'кабель USB', legacy: 'USB, без приложения' }[st.link];
+    if (via) chip += ' · ' + via;
+  }
+  // No phone for a while: offer the QR code that downloads the app. The
+  // delay keeps it from flashing while the link switches from cable to Wi-Fi.
+  const missing = online && !stopped && !st.streaming && !st.phone && !st.pairing && st.cable !== false;
+  if (!missing) missingSince = 0;
+  else if (!missingSince) { missingSince = Date.now(); setTimeout(render, 10500); }
+  const noApp = missing && Date.now() - missingSince > 10000;
+  document.body.className = cls + (noApp ? ' noapp' : '');
+  $('chip').textContent = chip;
+  $('title').textContent = title;
+  $('hint').textContent = hint;
+  $('mic').disabled = cls === 'off' && !canWake();
+  for (const key of ['aec', 'ns', 'gate', 'listen', 'ptt', 'threshold']) {
+    $(key).classList.toggle('on', !!st[key]);
+    $(key).setAttribute('aria-checked', !!st[key]);
+  }
+  renderListen();
+}
+
+// ---- the chosen program's sound in the phone's headphones
+let apps = [];
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+function renderListen() {
+  const name = st.listenName || st.listenApp || '';
+  const quoted = name ? `«${name}»` : '';
+  const why = st.listenWhy;
+  let note;
+  if (!online || stopped) note = '';
+  else if (why === 'off') note = name ? `${quoted} → наушники телефона` : 'Выберите программу ниже';
+  else if (why === 'no-app') note = 'Выберите программу ниже';
+  else if (why === 'no-phone') note = 'Телефон не подключён';
+  else if (why === 'old-app') note = 'Обновите приложение на телефоне';
+  else if (why === 'no-headphones') note = 'Подключите наушники к телефону. Пока звук на колонках';
+  else note = !st.listening ? `${quoted} не запущена или молчит`
+            : st.headphones ? `${quoted} играет в ${st.headphones}` : `${quoted} играет в динамике телефона`;
+  $('listenNote').textContent = note;
+
+  // No headphones: the phone's own speaker, next to its microphone.
+  const speaker = online && !stopped && st.phone && st.headphones === '';
+  $('listenTitle').textContent = speaker ? 'Звук программы в динамик телефона'
+                                         : 'Звук программы в наушники телефона';
+  const echoRisk = speaker && st.listen && !st.gate && why === '';
+  $('listenHint').classList.toggle('show', echoRisk);
+  $('listenHint').textContent = st.phoneAec === false
+    ? 'В этом телефоне нет своего эхоподавления: включите «Паузу» ниже, иначе микрофон услышит динамик'
+    : 'Если микрофон всё же слышит динамик телефона, включите «Паузу» ниже';
+  renderGate();
+  renderPtt();
+  fillApps();
+}
+
+// ---- push to talk and the threshold
+function renderPtt() {
+  const assign = $('pttAssign');
+  assign.classList.toggle('waiting', !!st.pttAssigning);
+  assign.textContent = st.pttAssigning ? 'Нажмите нужную клавишу или кнопку мыши… (Esc — отмена)'
+                     : st.pttKey ? `Клавиша: ${st.pttKey}  ·  назначить другую ›` : 'Назначить клавишу ›';
+  $('pttNote').textContent = st.ptt && st.pttKey
+    ? (st.pttDown ? `${st.pttKey} нажата: вас слышно`
+       : st.gate ? `С паузой: ${st.pttKey} перебивает программу`
+       : `Удерживайте ${st.pttKey}, чтобы говорить`)
+    : 'Микрофон слышно, только пока клавиша нажата';
+  $('thrRow').classList.toggle('show', !!st.threshold);
+  const slider = $('thrDb');
+  if (document.activeElement !== slider && st.thresholdDb != null) slider.value = st.thresholdDb;
+  $('thrValue').textContent = slider.value + ' дБ';
+}
+
+let thrSend = 0;
+$('thrDb').addEventListener('input', e => {
+  $('thrValue').textContent = e.target.value + ' дБ';
+  st.thresholdDb = +e.target.value;
+  showInput();
+  clearTimeout(thrSend);       // the setting is saved once the slider rests
+  thrSend = setTimeout(() => send('/api/threshold', { db: +e.target.value }), 150);
+});
+$('thrDb').addEventListener('change', e => e.target.blur());
+$('ptt').addEventListener('click', () => {
+  if (!online || stopped) return;
+  st = { ...st, ptt: !st.ptt };
+  render();
+  send('/api/ptt', { on: st.ptt });
+});
+$('pttAssign').addEventListener('click', () => {
+  if (!online || stopped) return;
+  st = { ...st, pttAssigning: true };
+  render();
+  send('/api/ptt', { assign: true });
+});
+$('threshold').addEventListener('click', () => {
+  if (!online || stopped) return;
+  st = { ...st, threshold: !st.threshold };
+  render();
+  send('/api/threshold', { on: st.threshold });
+});
+
+// The voice's loudness on the slider's scale (-70..-10 dB).
+let inputDb = -90;
+function showInput() {
+  const bar = $('thrLevel');
+  const share = Math.min(Math.max((inputDb + 70) / 60, 0), 1);
+  bar.style.width = (share * 100).toFixed(1) + '%';
+  bar.classList.toggle('over', inputDb > (st.thresholdDb ?? -40));
+}
+
+// Pause mode: any sound of the speakers, or only one program (an assistant),
+// so a game's music playing all the time does not keep the mic paused.
+function renderGate() {
+  const name = st.gateName || st.gateApp;
+  $('gateTitle').textContent = name ? 'Пауза, пока звучит программа' : 'Пауза, пока звучат колонки';
+  $('gateNote').textContent = name ? `Микрофон молчит, пока звучит «${name}»`
+                                   : 'Микрофон молчит при любом звуке колонок';
+}
+
+function fillSelect(select, exe, name, first) {
+  if (document.activeElement === select) return;     // do not close an open list
+  const list = apps.slice();
+  if (exe && !list.some(a => a.exe === exe))
+    list.push({ exe, name: (name || exe) + ' (не запущена)' });
+  const html = [`<option value="">${first}</option>`]
+    .concat(list.map(a => `<option value="${esc(a.exe)}">${esc(a.name)}${a.playing ? '  ♪' : ''}</option>`))
+    .join('');
+  if (select.dataset.html !== html) { select.innerHTML = html; select.dataset.html = html; }
+  select.value = exe || '';
+}
+
+function fillApps() {
+  fillSelect($('listenApp'), st.listenApp, st.listenName, 'Ничего не выбрано');
+  fillSelect($('gateApp'), st.gateApp, st.gateName, 'Любой звук колонок');
+}
+
+async function loadApps() {
+  try { apps = await (await fetch('/api/apps')).json(); } catch (e) { return; }
+  fillApps();
+}
+
+$('gateApp').addEventListener('focus', loadApps);
+$('gateApp').addEventListener('change', e => {
+  const exe = e.target.value;
+  const app = apps.find(a => a.exe === exe);
+  st = { ...st, gateApp: exe, gateName: app ? app.name : '' };
+  render();
+  send('/api/gate-app', { app: exe, name: app ? app.name : '' });
+  e.target.blur();
+});
+$('listenApp').addEventListener('focus', loadApps);
+$('listenApp').addEventListener('change', e => {
+  const exe = e.target.value;
+  const app = apps.find(a => a.exe === exe);
+  send('/api/listen', { app: exe, name: app ? app.name : '', on: !!exe });
+  e.target.blur();
+});
+$('listen').addEventListener('click', () => {
+  if (!online || stopped) return;
+  if (!st.listen && !st.listenApp) { $('listenApp').focus(); return; }
+  st = { ...st, listen: !st.listen };
+  render();
+  send('/api/listen', { on: st.listen });
+});
+
+async function post(path, body) {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'X-Phone-Mic': '1', 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return r.json();
+}
+
+async function send(path, body) {
+  try {
+    const next = await post(path, body);
+    if ('v' in next) { st = next; render(); }
+  } catch (e) { /* the poll loop reports the lost connection */ }
+}
+
+// Stopped on the phone but still on the cable: the button opens the app again.
+function canWake() {
+  return online && !stopped && !st.streaming && st.phoneStopped && st.phone;
+}
+
+function toggle() {
+  if ($('mic').disabled) return;
+  if (canWake()) { send('/api/phone-start'); return; }
+  st = { ...st, muted: !st.muted };   // respond instantly, server confirms
+  render();
+  if (navigator.vibrate) navigator.vibrate(st.muted ? [30, 40, 30] : 30);
+  send('/api/mute', { muted: st.muted });
+}
+
+function toggleOption(key) {
+  if (!online || stopped) return;
+  st = { ...st, [key]: !st[key] };
+  render();
+  send('/api/' + key, { on: st[key] });
+}
+
+async function poll() {
+  while (!stopped) {
+    try {
+      const r = await fetch('/api/state?v=' + st.v);
+      st = await r.json();
+      online = true;
+      // A window left open across an update still runs the old page: reload it.
+      if (pageBuild === null) pageBuild = st.build;
+      else if (st.build && st.build !== pageBuild) location.reload();
+    } catch (e) {
+      online = false;
+      st.v = -1;
+      await new Promise(res => setTimeout(res, 3000));
+    }
+    render();
+    kick();      // the state changed: let the rings settle
+  }
+}
+
+$('mic').addEventListener('click', toggle);
+$('aec').addEventListener('click', () => toggleOption('aec'));
+$('ns').addEventListener('click', () => toggleOption('ns'));
+$('gate').addEventListener('click', () => toggleOption('gate'));
+document.addEventListener('keydown', e => {
+  // With push to talk the key may be Space or M itself: no shortcut then.
+  if (st.ptt || st.pttAssigning) return;
+  if ((e.code === 'Space' || e.code === 'KeyM') && !e.repeat) { e.preventDefault(); toggle(); }
+});
+$('quit').addEventListener('click', async () => {
+  stopped = true;
+  try { await post('/api/quit'); } catch (e) {}
+  render();
+  window.close();
+});
+
+// Keep the phone screen on while the panel is visible.
+async function keepAwake() {
+  try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) keepAwake(); });
+keepAwake();
+
+// Voice animation. The level is measured on the PC after echo cancellation,
+// so sound from the speakers does not move it; only the live state animates.
+let levelTarget = 0, levelShown = 0;
+function connectMeter() {
+  const meter = new EventSource('/api/meter');
+  meter.onmessage = e => {
+    const [level, input] = e.data.split(' ');
+    levelTarget = parseFloat(level) || 0;
+    if (input !== undefined) { inputDb = parseFloat(input); showInput(); }
+    kick();
+  };
+  meter.onerror = () => { levelTarget = 0; kick(); };   // EventSource reconnects by itself
+}
+// Runs only while the level moves: a loop on every frame kept the browser
+// repainting the button's large shadow non-stop, which games next to it feel.
+let animating = false, lvlText = '';
+function kick() {
+  if (!animating) { animating = true; requestAnimationFrame(animate); }
+}
+function animate() {
+  const target = document.body.className === 'live' ? levelTarget : 0;
+  levelShown += (target - levelShown) * (target > levelShown ? 0.45 : 0.10);
+  if (levelShown < 0.005) levelShown = 0;
+  const text = levelShown.toFixed(3);
+  if (text !== lvlText) { lvlText = text; $('mic').style.setProperty('--lvl', text); }
+  if (levelShown === 0 && target < 0.005) { animating = false; return; }
+  requestAnimationFrame(animate);
+}
+
+render();
+poll();
+loadApps();
+connectMeter();
+kick();
+</script>
+</body>
+</html>
