@@ -170,18 +170,9 @@ public class MainActivity extends Activity {
             setRequestedOrientation(landscape ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         });
-        // Next to it: keep the screen on (lit while on).
-        screenButton = new IconButton(this, IconButton.SCREEN);
-        screenButton.setContentDescription("Не выключать экран");
-        screenButton.setOnClickListener(v -> setKeepScreenOn(!screenButton.active, true));
-        LinearLayout leftIcons = new LinearLayout(this);
-        leftIcons.setOrientation(LinearLayout.HORIZONTAL);
-        leftIcons.addView(rotate, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        LinearLayout.LayoutParams screenParams = new LinearLayout.LayoutParams(dp(44), dp(44));
-        screenParams.leftMargin = dp(8);
-        leftIcons.addView(screenButton, screenParams);
-        bar.addView(leftIcons, new android.widget.FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), Gravity.START | Gravity.CENTER_VERTICAL));
+        // One icon in each corner, so the bar is even on both sides.
+        bar.addView(rotate, new android.widget.FrameLayout.LayoutParams(dp(44), dp(44),
+                Gravity.START | Gravity.CENTER_VERTICAL));
         IconButton exit = new IconButton(this, IconButton.POWER);
         exit.setContentDescription("Остановить и выйти");
         exit.setOnClickListener(v -> {
@@ -240,13 +231,22 @@ public class MainActivity extends Activity {
                 ? dp(Math.max(110, Math.min(240, getResources().getConfiguration().screenHeightDp - 170)))
                 // Upright: as big as leaves room for every switch below it.
                 : dp(Math.max(170, Math.min(330, getResources().getConfiguration().screenHeightDp - 580)));
-        // Beside it, the "sound" icon: one tap silences the PC program (the
-        // whole PC with none chosen) together with the microphone.
+        // An icon on each side of it, the same distance from the edges. On
+        // the left: keep the screen on (lit while on).
         micRow = new android.widget.FrameLayout(this);
         micSize = size;
         micShrunk = false;
         micUpright = !landscape;
         micRow.addView(mic, new android.widget.FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+        screenButton = new IconButton(this, IconButton.SCREEN);
+        screenButton.setContentDescription("Не выключать экран");
+        screenButton.setOnClickListener(v -> setKeepScreenOn(!screenButton.active, true));
+        android.widget.FrameLayout.LayoutParams screenParams = new android.widget.FrameLayout.LayoutParams(
+                dp(48), dp(48), Gravity.START | Gravity.CENTER_VERTICAL);
+        screenParams.leftMargin = dp(landscape ? 0 : 6);
+        micRow.addView(screenButton, screenParams);
+        // On the right, the "sound" icon: one tap silences the PC program (the
+        // whole PC with none chosen) together with the microphone.
         soundButton = new IconButton(this, IconButton.SPEAKER);
         soundButton.setOnClickListener(v -> {
             MicService service = MicService.instance;
@@ -729,7 +729,8 @@ public class MainActivity extends Activity {
         pairing.setVisibility(askPairing ? View.VISIBLE : View.GONE);
         mic.setState(color, live, connected && service.muted, off);
         mic.setEnabled(!off);
-        soundButton.setVisibility(connected ? View.VISIBLE : View.INVISIBLE);
+        // Without the PC it stays in its place, dimmed: the row keeps its balance.
+        soundButton.setAlpha(connected ? 1f : 0.3f);
         soundButton.setActive(connected && service.soundMuted);
         if (connected) {
             boolean whole = service.listenApp == null || service.listenApp.isEmpty();

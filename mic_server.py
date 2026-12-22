@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -422,6 +423,50 @@ def find_panel_window():
     return found[0] if found else None
 
 
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("screen", wintypes.RECT), ("work", wintypes.RECT),
+                ("flags", wintypes.DWORD)]
+
+
+def fit_on_screen(hwnd):
+    """Brings a panel window that sticks out of its screen back inside, and
+    makes one larger than the screen fit. Edge reopens the panel where it was
+    closed; a few pixels past the edge of the screen cut it off on that side,
+    and the panel looks off-centre. The caller's thread must be DPI-aware:
+    every number here is in real pixels."""
+    user32, dwm = ctypes.windll.user32, ctypes.windll.dwmapi
+    user32.IsZoomed.argtypes = user32.IsIconic.argtypes = [ctypes.c_void_p]
+    user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
+    user32.MonitorFromWindow.restype = ctypes.c_void_p
+    user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MONITORINFO)]
+    user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_int] * 4 + [ctypes.c_uint]
+    dwm.DwmGetWindowAttribute.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                                          wintypes.DWORD]
+    if user32.IsZoomed(hwnd) or user32.IsIconic(hwnd):
+        return False                    # maximized or minimized: Windows places it
+    window, seen, info = wintypes.RECT(), wintypes.RECT(), _MONITORINFO()
+    info.size = ctypes.sizeof(info)
+    # What is seen is smaller than the window: its resize borders are invisible.
+    if (not user32.GetWindowRect(hwnd, ctypes.byref(window))
+            or dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(seen), ctypes.sizeof(seen))
+            or not user32.GetMonitorInfoW(user32.MonitorFromWindow(hwnd, 2), ctypes.byref(info))):
+        return False
+    work = info.work                    # the screen without the taskbar
+    width = min(seen.right - seen.left, work.right - work.left)
+    height = min(seen.bottom - seen.top, work.bottom - work.top)
+    left = min(max(seen.left, work.left), work.right - width)
+    top = min(max(seen.top, work.top), work.bottom - height)
+    if max(abs(left - seen.left), abs(top - seen.top), seen.right - seen.left - width,
+           seen.bottom - seen.top - height) <= 1:
+        return False                    # it is inside already (a snapped window may be 1 px off)
+    user32.SetWindowPos(hwnd, None, left - (seen.left - window.left), top - (seen.top - window.top),
+                        width + (seen.left - window.left) + (window.right - seen.right),
+                        height + (seen.top - window.top) + (window.bottom - seen.bottom),
+                        0x0014)         # SWP_NOZORDER | SWP_NOACTIVATE
+    return True
+
+
 def keep_panel_ours():
     """Makes the panel window, which Edge owns, this program's in the taskbar.
 
@@ -449,10 +494,20 @@ def keep_panel_ours():
         icons = []
     command = '"{}" "{}"'.format(os.path.join(HERE, ".venv", "Scripts", "pythonw.exe"),
                                  os.path.join(HERE, "mic_server.py"))
-    failed = set()
+    try:        # real pixels in this thread, for fit_on_screen
+        user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))    # per-monitor, v2
+    except AttributeError:
+        pass                            # before Windows 10 1607: no such call
+    failed, placed = set(), set()
     while not _stop.is_set():
         windows = find_panel_windows()
+        placed &= set(windows)          # a closed window's handle may be used again
         for hwnd in windows:
+            if hwnd not in placed:      # once: later the user may put it anywhere
+                placed.add(hwnd)
+                if fit_on_screen(hwnd):
+                    log.info("panel window was partly off the screen: moved back")
             try:
                 if taskbar.window_values(hwnd)[0] != taskbar.APP_ID:
                     taskbar.mark_window(hwnd, command, path + ",0", PANEL_TITLE)
