@@ -17,6 +17,8 @@ import winreg
 
 from PIL import Image, ImageDraw
 
+import taskbar
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The program's name and this script's messages, by the language of Windows.
@@ -123,6 +125,7 @@ def make_shortcut(path):
               "$s.Description = $env:DESC; $s.Save()")
     subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True, env=env,
                    creationflags=NO_WINDOW)
+    taskbar.mark_shortcut(path)         # same taskbar button as the open panel
 
 
 def register():

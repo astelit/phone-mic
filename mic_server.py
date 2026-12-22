@@ -55,6 +55,7 @@ def _log_thread_crash(args):
 
 threading.excepthook = _log_thread_crash
 
+import taskbar  # noqa: E402
 from audio_engine import Engine, valid_app  # noqa: E402  (after logging is configured)
 
 
@@ -393,8 +394,8 @@ class Server(ThreadingHTTPServer):
 PANEL_TITLE = "Микрофон телефона"     # the <title> of index.html
 
 
-def find_panel_window():
-    """Handle of the panel window if it is already open, else None."""
+def find_panel_windows():
+    """Handles of the open panel windows (normally one, or none)."""
     user32 = ctypes.windll.user32
     found = []
 
@@ -412,14 +413,26 @@ def find_panel_window():
 
     user32.EnumWindows.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     user32.EnumWindows(visit, None)
+    return found
+
+
+def find_panel_window():
+    """Handle of the panel window if it is already open, else None."""
+    found = find_panel_windows()
     return found[0] if found else None
 
 
-def keep_panel_icon():
-    """Gives the panel window the program's own icon. Edge makes the window's
-    icon from the page's favicon and scales it badly: ragged in the taskbar.
-    The .ico has every size drawn properly, so it is set on the window itself,
-    and again after Edge replaces it (a reload, a new window)."""
+def keep_panel_ours():
+    """Makes the panel window, which Edge owns, this program's in the taskbar.
+
+    Its identity: Edge gives the window its own application ID, so Windows
+    shows it as a second button next to the pinned shortcut, calls it
+    "Microsoft Edge" and pins Edge when asked to pin it. The window gets this
+    program's ID instead (see taskbar.py), and again if Edge puts its own back.
+
+    Its icon: Edge makes it from the page's favicon and scales it badly:
+    ragged in the taskbar. The .ico has every size drawn properly, so it is
+    set on the window itself, and again after Edge replaces it (a reload)."""
     user32 = ctypes.windll.user32
     user32.LoadImageW.restype = ctypes.c_void_p
     user32.LoadImageW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint,
@@ -433,14 +446,26 @@ def keep_panel_icon():
              for kind, size in ((1, 64), (0, 32))]          # ICON_BIG, ICON_SMALL
     if not all(icon for _, icon in icons):
         log.warning("cannot load %s for the panel window", path)
-        return
+        icons = []
+    command = '"{}" "{}"'.format(os.path.join(HERE, ".venv", "Scripts", "pythonw.exe"),
+                                 os.path.join(HERE, "mic_server.py"))
+    failed = set()
     while not _stop.is_set():
-        hwnd = find_panel_window()
-        if hwnd:
+        windows = find_panel_windows()
+        for hwnd in windows:
+            try:
+                if taskbar.window_values(hwnd)[0] != taskbar.APP_ID:
+                    taskbar.mark_window(hwnd, command, path + ",0", PANEL_TITLE)
+            except OSError as error:        # e.g. the window closed meanwhile
+                if hwnd not in failed:
+                    failed.add(hwnd)
+                    log.warning("cannot mark the panel window for the taskbar: %s", error)
             for kind, icon in icons:
                 # WM_SETICON; a timeout, so a busy window cannot hold us up
                 user32.SendMessageTimeoutW(hwnd, 0x0080, kind, icon, 0x0002, 500, None)
-        _stop.wait(2.0)
+        # A new window is Edge's until it is marked, so look often while there
+        # is none (it can also be opened by a second start of the program).
+        _stop.wait(2.0 if windows else 0.2)
 
 
 def focus_window(hwnd):
@@ -470,6 +495,16 @@ def open_pc_window():
             subprocess.Popen([exe, f"--app={URL}", "--window-size=380,800"])
             return
     os.startfile(URL)
+
+
+def close_pc_windows():
+    """Closes the panel when the program ends: left open, it would only say
+    that there is no connection, and look as if the program still ran."""
+    user32 = ctypes.windll.user32
+    user32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p,
+                                    ctypes.c_void_p]
+    for hwnd in find_panel_windows():
+        user32.PostMessageW(hwnd, 0x0010, None, None)       # WM_CLOSE
 
 
 def fail(message):
@@ -610,7 +645,7 @@ def main():
         log.info("started without scrcpy: Wi-Fi only")
     engine.start()
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    threading.Thread(target=keep_panel_icon, daemon=True).start()
+    threading.Thread(target=keep_panel_ours, daemon=True).start()
     if "--no-window" not in sys.argv:
         open_pc_window()
     try:
@@ -620,6 +655,8 @@ def main():
             log.exception("tray icon unavailable; quit from the panel instead")
             _stop.wait()
     finally:
+        if not _relaunch.is_set():      # a restart keeps the panel: it reconnects
+            close_pc_windows()
         server.shutdown()
         with state.cond:
             state.running = False
