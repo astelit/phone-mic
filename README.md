@@ -135,7 +135,9 @@ way you can talk to a voice assistant with the phone in front of you.
   program is chosen, together with the microphone. Turning the microphone back
   on brings the sound back.
 
-Every switch is both in the panel on the computer and in the phone app.
+Every switch is both in the panel on the computer and in the phone app. Make the
+panel's window narrow and it turns into a strip of icons: the big button and a
+tile for each switch, lit while it is on.
 
 ## Security
 
